@@ -137,13 +137,21 @@ export const GlobalAlertModal: React.FC<GlobalAlertModalProps> = ({
                 </span>
               </div>
               <div className="text-xs text-slate-400 flex items-center space-x-3 pt-1">
-                {currentAlert.cost_price && (
-                  <span>成本: <strong className="text-slate-200 font-mono">¥{currentAlert.cost_price.toFixed(2)}</strong></span>
-                )}
-                {currentAlert.profit_ratio !== undefined && (
-                  <span>盈亏: <strong className={`font-mono font-bold ${currentAlert.profit_ratio >= 0 ? 'text-red-400' : 'text-emerald-400'}`}>
-                    {currentAlert.profit_ratio >= 0 ? '+' : ''}{currentAlert.profit_ratio.toFixed(2)}%
-                  </strong></span>
+                {(currentAlert.alert_type?.includes('BUY') || currentAlert.title?.includes('买入')) ? (
+                  <span className="text-sky-300 font-semibold flex items-center gap-1">
+                    🎯 <span>{currentAlert.alert_type === 'AI_BUY_CONFIRMED' ? 'AI实时复核通过·建议分批建仓' : '触及设定目标买入线'}</span>
+                  </span>
+                ) : (
+                  <>
+                    {currentAlert.cost_price && (
+                      <span>持仓成本: <strong className="text-slate-200 font-mono">¥{Number(currentAlert.cost_price).toFixed(2)}</strong></span>
+                    )}
+                    {currentAlert.profit_ratio !== undefined && currentAlert.profit_ratio !== null && (
+                      <span>持仓盈亏: <strong className={`font-mono font-bold ${currentAlert.profit_ratio >= 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        {currentAlert.profit_ratio >= 0 ? '+' : ''}{Number(currentAlert.profit_ratio).toFixed(2)}%
+                      </strong></span>
+                    )}
+                  </>
                 )}
               </div>
             </div>

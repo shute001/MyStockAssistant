@@ -1245,26 +1245,35 @@ export const AlertCenterModal: React.FC<AlertCenterModalProps> = ({
                           </div>
 
                           <div className="flex items-center space-x-4 shrink-0 sm:border-l sm:border-slate-800 sm:pl-3">
-                            {alert.trigger_price !== undefined && (
+                            {alert.trigger_price !== undefined && alert.trigger_price !== null && (
                               <div>
                                 <div className="text-[10px] text-slate-400">触发时市价</div>
                                 <div className={`text-base font-mono font-bold ${
-                                  isStopLoss ? 'text-red-400' : isTakeProfit ? 'text-emerald-400' : 'text-white'
+                                  isStopLoss ? 'text-rose-400' : isTakeProfit ? 'text-emerald-400' : (alert.alert_type?.includes('BUY') || alert.title?.includes('买入')) ? 'text-sky-300' : 'text-white'
                                 }`}>
-                                  ¥{alert.trigger_price.toFixed(2)}
+                                  ¥{Number(alert.trigger_price).toFixed(2)}
                                 </div>
                               </div>
                             )}
 
-                            {alert.profit_ratio !== undefined && (
+                            {(alert.alert_type?.includes('BUY') || alert.title?.includes('买入')) ? (
                               <div>
-                                <div className="text-[10px] text-slate-400">持仓盈亏</div>
-                                <div className={`text-sm font-mono font-bold ${
-                                  alert.profit_ratio >= 0 ? 'text-red-400' : 'text-emerald-400'
-                                }`}>
-                                  {alert.profit_ratio >= 0 ? '+' : ''}{alert.profit_ratio.toFixed(2)}%
+                                <div className="text-[10px] text-slate-400">提醒类型</div>
+                                <div className="text-xs font-semibold px-2 py-0.5 rounded border mt-0.5 whitespace-nowrap bg-sky-950/70 text-sky-300 border-sky-800/60">
+                                  {alert.alert_type === 'AI_BUY_CONFIRMED' ? '🎯 确认买点' : alert.alert_type === 'AI_BUY_AVERTED' ? '🛡️ 避险拦截' : '🔔 触发买点'}
                                 </div>
                               </div>
+                            ) : (
+                              alert.profit_ratio !== undefined && alert.profit_ratio !== null && (
+                                <div>
+                                  <div className="text-[10px] text-slate-400">持仓盈亏</div>
+                                  <div className={`text-sm font-mono font-bold ${
+                                    alert.profit_ratio >= 0 ? 'text-rose-400' : 'text-emerald-400'
+                                  }`}>
+                                    {alert.profit_ratio >= 0 ? '+' : ''}{Number(alert.profit_ratio).toFixed(2)}%
+                                  </div>
+                                </div>
+                              )
                             )}
                           </div>
                         </div>

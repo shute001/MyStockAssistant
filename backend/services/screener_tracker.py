@@ -440,6 +440,15 @@ class ScreenerTrackerService:
 
             }
 
+        if any(k in t for k in ["周线倍量", "倍量回踩", "20周", "10周", "回测20周", "回踩20周", "主升浪", "周线放量", "周线回测"]):
+            return {
+                "strategy_id": "WEEKLY_VOLUME_PULLBACK_MA20",
+                "strategy_name": "周线倍量回测10/20周线战法",
+                "tier": "📈 中线波段",
+                "clean_thesis": clean_thesis or "周线倍量回测10/20周线战法",
+                "description": "周线突发倍量突破后，缩量回踩10周/20周生命支撑带企稳，沿5/10周均线主升"
+            }
+
         if any(k in t for k in ["回踩", "均线", "520", "多头", "ma20"]):
 
             return {

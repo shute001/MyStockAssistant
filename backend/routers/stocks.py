@@ -8,6 +8,15 @@ from services.condition_engine import ConditionEngine
 
 router = APIRouter(prefix="/stocks", tags=["Stocks & Portfolio"])
 
+def resolve_stock_name(symbol: str, raw_name: Optional[str] = None) -> str:
+    clean_sym = MarketDataService.format_symbol(symbol)
+    if not raw_name or raw_name.strip().isdigit() or raw_name.strip() == clean_sym or "代码" in raw_name or "股票" in raw_name or "K线" in raw_name:
+        real_name = MarketDataService.get_stock_name(clean_sym)
+        if real_name and not real_name.isdigit():
+            return real_name
+    return raw_name or MarketDataService.get_stock_name(clean_sym)
+
+
 # Pydantic Schemas
 class PositionCreate(BaseModel):
     symbol: str
@@ -553,6 +562,24 @@ def delete_watchlist(w_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"status": "success"}
 
+
+@router.get("/{symbol}/info")
+def get_stock_info(symbol: str):
+    """Get basic metadata and human-friendly Chinese name for any A-share stock or ETF"""
+    sym = MarketDataService.format_symbol(symbol)
+    name = MarketDataService.get_stock_name(sym)
+    quote = MarketDataService.get_realtime_quote(sym)
+    return {
+        "symbol": sym,
+        "name": name,
+        "current_price": quote.get("current_price", 0.0),
+        "change_percent": quote.get("change_percent", 0.0),
+        "open_price": quote.get("open_price", 0.0),
+        "high_price": quote.get("high_price", 0.0),
+        "low_price": quote.get("low_price", 0.0),
+        "volume": quote.get("volume", 0)
+    }
+
 @router.get("/{symbol}/kline")
 def get_kline(
     symbol: str, 
@@ -607,7 +634,7 @@ def search_stocks(q: str = Query(..., min_length=1)):
 class ConditionCreate(BaseModel):
     symbol: Optional[str] = None
     name: Optional[str] = None
-    condition_type: str  # TARGET_PROFIT, STOP_LOSS, MA_CROSS_BELOW, MA_CROSS_ABOVE, MACD_DEATH_CROSS, MACD_GOLDEN_CROSS, TRAILING_STOP
+    condition_type: str  # TARGET_PROFIT, STOP_LOSS, BUY_PRICE_REACHED, MA_CROSS_BELOW, MA_CROSS_ABOVE, MACD_DEATH_CROSS, MACD_GOLDEN_CROSS, TRAILING_STOP
     condition_label: Optional[str] = None
     target_value: Optional[float] = None
     ma_period: Optional[int] = None
@@ -615,6 +642,7 @@ class ConditionCreate(BaseModel):
     notify_wechat: bool = True
     notify_popup: bool = True
     strategy_note: Optional[str] = None
+    require_ai_recheck: bool = False
 
 class BatchConditionCreate(BaseModel):
     symbol: str
@@ -631,6 +659,16 @@ class ConditionUpdate(BaseModel):
     notify_wechat: Optional[bool] = None
     notify_popup: Optional[bool] = None
     strategy_note: Optional[str] = None
+    require_ai_recheck: Optional[bool] = None
+
+class ScreenerBuyAlertRequest(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    target_buy_price: float
+    strategy_note: Optional[str] = None
+    require_ai_recheck: bool = True
+    notify_wechat: bool = True
+    stop_loss_price: Optional[float] = None
 
 class MarkReadRequest(BaseModel):
     alert_ids: Optional[List[int]] = None
@@ -659,7 +697,7 @@ def get_conditions(symbol: Optional[str] = None, db: Session = Depends(get_db)):
         result.append({
             "id": c.id,
             "symbol": c.symbol,
-            "name": c.name,
+            "name": resolve_stock_name(c.symbol, c.name),
             "condition_type": c.condition_type,
             "condition_label": c.condition_label,
             "target_value": c.target_value,
@@ -673,6 +711,9 @@ def get_conditions(symbol: Optional[str] = None, db: Session = Depends(get_db)):
             "triggered_at": c.triggered_at.strftime("%Y-%m-%d %H:%M:%S") if c.triggered_at else None,
             "trigger_reason": c.trigger_reason,
             "strategy_note": c.strategy_note,
+            "require_ai_recheck": getattr(c, "require_ai_recheck", False),
+            "ai_recheck_result": getattr(c, "ai_recheck_result", None),
+            "ai_recheck_reason": getattr(c, "ai_recheck_reason", None),
             "created_at": c.created_at.strftime("%Y-%m-%d %H:%M:%S") if c.created_at else None,
             "current_price": curr_p,
             "is_held": c.symbol in held_symbols
@@ -685,7 +726,7 @@ def create_condition(item: ConditionCreate, db: Session = Depends(get_db)):
     if not item.symbol:
         raise HTTPException(status_code=400, detail="必须提供股票代码 symbol")
     sym = MarketDataService.format_symbol(item.symbol)
-    name = item.name or MarketDataService.get_stock_name(sym)
+    name = resolve_stock_name(sym, item.name)
     quote = MarketDataService.get_realtime_quote(sym)
     curr_p = quote.get("current_price", 0.0)
 
@@ -701,6 +742,7 @@ def create_condition(item: ConditionCreate, db: Session = Depends(get_db)):
         notify_wechat=item.notify_wechat,
         notify_popup=item.notify_popup,
         strategy_note=item.strategy_note,
+        require_ai_recheck=getattr(item, 'require_ai_recheck', False),
         is_active=True,
         is_triggered=False
     )
@@ -713,7 +755,7 @@ def create_condition(item: ConditionCreate, db: Session = Depends(get_db)):
 def batch_create_conditions(req: BatchConditionCreate, db: Session = Depends(get_db)):
     """Batch create conditions (e.g. from AI 1-click apply or modal template)"""
     sym = MarketDataService.format_symbol(req.symbol)
-    name = req.name or MarketDataService.get_stock_name(sym)
+    name = resolve_stock_name(sym, req.name)
     quote = MarketDataService.get_realtime_quote(sym)
     curr_p = quote.get("current_price", 0.0)
 
@@ -824,6 +866,62 @@ def delete_condition(condition_id: int, db: Session = Depends(get_db)):
     db.delete(cond)
     db.commit()
     return {"status": "success", "message": "条件已删除"}
+
+
+@router.post("/conditions/add-screener-buy-alert")
+def add_screener_buy_alert(req: ScreenerBuyAlertRequest, db: Session = Depends(get_db)):
+    """
+    One-click add AI Screener recommendation into condition alert.
+    Supports two-stage intelligent AI recheck on trigger before sending SMS/WeChat alert.
+    """
+    sym = MarketDataService.format_symbol(req.symbol)
+    name = resolve_stock_name(sym, req.name)
+    quote = MarketDataService.get_realtime_quote(sym)
+    curr_p = quote.get("current_price", 0.0)
+
+    # 1. Primary buy condition with optional AI recheck
+    label = f"🎯 AI复核买入线: ¥{req.target_buy_price:.2f}" if req.require_ai_recheck else f"🔔 买入触发线: ¥{req.target_buy_price:.2f}"
+    buy_cond = PositionCondition(
+        symbol=sym,
+        name=name,
+        condition_type="BUY_PRICE_REACHED",
+        condition_label=label,
+        target_value=round(req.target_buy_price, 2),
+        highest_price=curr_p if curr_p > 0 else None,
+        notify_wechat=req.notify_wechat,
+        notify_popup=True,
+        strategy_note=req.strategy_note or "来自智能选股Agent推荐策略",
+        require_ai_recheck=req.require_ai_recheck,
+        is_active=True,
+        is_triggered=False
+    )
+    db.add(buy_cond)
+
+    # 2. Optional stop loss condition if provided
+    created_ids = []
+    if req.stop_loss_price and req.stop_loss_price > 0:
+        sl_cond = PositionCondition(
+            symbol=sym,
+            name=name,
+            condition_type="STOP_LOSS",
+            condition_label=f"🛡️ 推荐防守止损线: ¥{req.stop_loss_price:.2f}",
+            target_value=round(req.stop_loss_price, 2),
+            highest_price=curr_p if curr_p > 0 else None,
+            notify_wechat=req.notify_wechat,
+            notify_popup=True,
+            strategy_note=f"选股策略配套止损线 (¥{req.stop_loss_price:.2f})",
+            is_active=True,
+            is_triggered=False
+        )
+        db.add(sl_cond)
+
+    db.commit()
+    db.refresh(buy_cond)
+    return {
+        "status": "success",
+        "buy_condition_id": buy_cond.id,
+        "message": f"成功添加 {name}({sym}) 买入监控！{'触发时将由AI二次复核形态安全后再通知' if req.require_ai_recheck else '到达设定价格时将即时通知'}。"
+    }
 
 @router.get("/conditions/ai-suggest")
 def get_ai_suggested_conditions(symbol: str = Query(...), db: Session = Depends(get_db)):

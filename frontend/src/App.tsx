@@ -37,6 +37,7 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const [selectedStockSymbol, setSelectedStockSymbol] = useState<string | null>(null);
+  const [selectedStockMeta, setSelectedStockMeta] = useState<any>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [aiTargetScope, setAiTargetScope] = useState<string>('ALL');
   const [aiAutoStartKey, setAiAutoStartKey] = useState<number>(0);
@@ -239,7 +240,10 @@ export const App: React.FC = () => {
 
         {activeTab === 'trade_review' && (
           <TradeReviewTab
-            onSelectStock={(symbol) => setSelectedStockSymbol(symbol)}
+            onSelectStock={(symbol, meta) => {
+              setSelectedStockSymbol(symbol);
+              setSelectedStockMeta(meta || null);
+            }}
             onRefreshAll={fetchAllData}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
@@ -252,9 +256,21 @@ export const App: React.FC = () => {
       {selectedStockSymbol && (
         <StockDetailModal
           symbol={selectedStockSymbol}
-          onClose={() => setSelectedStockSymbol(null)}
+          name={selectedStockMeta?.name || selectedStockMeta?.stockName}
+          recommendPrice={selectedStockMeta?.recommend_price || selectedStockMeta?.recommendPrice}
+          targetPrice={selectedStockMeta?.target_price || selectedStockMeta?.targetPrice}
+          stopLossPrice={selectedStockMeta?.stop_loss_price || selectedStockMeta?.stopLossPrice}
+          recommendDate={selectedStockMeta?.recommend_date || selectedStockMeta?.recommendDate}
+          recommendStatus={selectedStockMeta?.status || selectedStockMeta?.recommendStatus}
+          strategyName={selectedStockMeta?.strategy_name || selectedStockMeta?.strategyName}
+          strategyNote={selectedStockMeta?.core_thesis || selectedStockMeta?.clean_thesis || selectedStockMeta?.strategyNote}
+          onClose={() => {
+            setSelectedStockSymbol(null);
+            setSelectedStockMeta(null);
+          }}
           onTriggerStockAI={(symbol) => {
             setSelectedStockSymbol(null);
+            setSelectedStockMeta(null);
             setAiTargetScope(`SINGLE:${symbol}`);
             setAiAutoStartKey(Date.now());
             setActiveTab('ai');

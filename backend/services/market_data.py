@@ -145,11 +145,33 @@ class MarketDataService:
 
     @classmethod
     def get_stock_name(cls, symbol: str) -> str:
-        """Resolve A-share stock & ETF symbol to real Chinese name using Tencent Finance API"""
+        """Resolve A-share stock & ETF symbol to real Chinese name with multi-tier cache & DB lookup"""
         symbol = cls.format_symbol(symbol)
         if symbol in cls._STOCK_NAME_CACHE:
             return cls._STOCK_NAME_CACHE[symbol]
 
+        # Tier 1: Check local database tables (Stock, ScreenerRecommendationRecord, Position)
+        try:
+            from database import SessionLocal, Stock, ScreenerRecommendationRecord, Position
+            with SessionLocal() as db:
+                stk = db.query(Stock).filter(Stock.symbol == symbol).first()
+                if stk and stk.name and not stk.name.isdigit():
+                    cls._STOCK_NAME_CACHE[symbol] = stk.name
+                    return stk.name
+
+                rec = db.query(ScreenerRecommendationRecord).filter(ScreenerRecommendationRecord.symbol == symbol).order_by(ScreenerRecommendationRecord.id.desc()).first()
+                if rec and rec.name and not rec.name.isdigit():
+                    cls._STOCK_NAME_CACHE[symbol] = rec.name
+                    return rec.name
+
+                pos = db.query(Position).filter(Position.symbol == symbol).first()
+                if pos and pos.name and not pos.name.isdigit():
+                    cls._STOCK_NAME_CACHE[symbol] = pos.name
+                    return pos.name
+        except Exception:
+            pass
+
+        # Tier 2: Real-time Tencent Finance quote lookup
         prefix, _ = cls.get_symbol_prefix_and_market(symbol)
         url = f"http://qt.gtimg.cn/q=s_{prefix}{symbol}"
 
@@ -159,12 +181,13 @@ class MarketDataService:
             parts = res.split('~')
             if len(parts) > 2 and parts[1].strip():
                 name = parts[1].strip()
-                cls._STOCK_NAME_CACHE[symbol] = name
-                return name
+                if name and not name.isdigit():
+                    cls._STOCK_NAME_CACHE[symbol] = name
+                    return name
         except Exception as e:
             logger.warning(f"Failed to fetch stock/ETF name for {symbol}: {e}")
 
-        return f"代码{symbol}"
+        return f"股票{symbol}"
 
     @classmethod
     def search_stock_by_query(cls, query: str) -> List[Dict[str, str]]:
@@ -1210,6 +1233,33 @@ class MarketDataService:
                 else:
                     break
 
+            # Calculate Weekly Volume Breakout & Pullback to MA10/MA20 Setup
+            is_weekly_breakout_pullback = False
+            weekly_pullback_note = ""
+            if len(df_weekly) >= 12:
+                w_records = df_weekly.to_dict('records')
+                # Calculate rolling 5-week volume MA
+                for i in range(5, len(w_records)):
+                    w_records[i]['vol_ma5'] = sum(float(r.get('volume', 0)) for r in w_records[i-5:i]) / 5.0
+                
+                check_window = w_records[-12:-1] if len(w_records) >= 13 else w_records[:-1]
+                breakout_weeks = []
+                for wr in check_window:
+                    v_ma = wr.get('vol_ma5', 0)
+                    if v_ma > 0 and float(wr.get('volume', 0)) >= 1.75 * v_ma and wr.get('close', 0) > wr.get('open', 0) and float(wr.get('pct_chg', 0)) >= 3.8:
+                        breakout_weeks.append(wr)
+                
+                if breakout_weeks:
+                    max_b_vol = max(float(b.get('volume', 0)) for b in breakout_weeks)
+                    curr_w = w_records[-1]
+                    curr_low = float(curr_w.get('low', 0))
+                    curr_close = float(curr_w.get('close', 0))
+                    curr_vol = float(curr_w.get('volume', 0))
+                    # Check if pullback in MA10 ~ MA20 support zone and volume contraction
+                    if (curr_low <= w_ma10 * 1.03) and (curr_close >= w_ma20 * 0.97) and (curr_vol <= 0.65 * max_b_vol):
+                        is_weekly_breakout_pullback = True
+                        weekly_pullback_note = f"周线倍量回踩均线主升形态成型: 近12周曾现大单倍量大阳突破，现极度缩量回踩10周线(¥{w_ma10:.2f})/20周线(¥{w_ma20:.2f})生命支撑带企稳！"
+
             weekly_context = {
                 "weekly_close": w_close,
                 "weekly_ma5": w_ma5,
@@ -1225,6 +1275,8 @@ class MarketDataService:
                 "weekly_macd_hist": w_macd_hist,
                 "above_weekly_zero_axis": w_above_zero_axis,
                 "weekly_macd_status": w_macd_status,
+                "is_weekly_breakout_pullback": is_weekly_breakout_pullback,
+                "weekly_breakout_pullback_note": weekly_pullback_note,
                 "recent_4_weeks": recent_4_weeks
             }
 
@@ -1242,6 +1294,9 @@ class MarketDataService:
                 "monthly_trend": m_trend,
                 "historical_1y_percentile": f"{price_percentile_1y}%"
             }
+
+        if weekly_context.get("is_weekly_breakout_pullback"):
+            strategy_suitabilities.insert(0, "周线倍量回测10/20周线战法 (主升浪起航/缩量回踩生命支撑带)")
 
         return {
             "symbol": symbol,
