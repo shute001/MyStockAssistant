@@ -1,9 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import ReactECharts from 'echarts-for-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { 
   DollarSign, TrendingUp, TrendingDown, PieChart, ShieldAlert, Cpu, 
   Award, Globe, Flame, Newspaper, RefreshCw, AlertTriangle, ArrowUpRight, 
-  ArrowDownRight, Target, Compass, Sparkles, ExternalLink, X
+  ArrowDownRight, Target, Compass, Sparkles, ExternalLink, X,
+  Calendar, Landmark, Pin, Trash2, Plus, Sunrise, Send
 } from 'lucide-react';
 import { PositionItem, WatchlistItem } from '../types';
 import axios from 'axios';
@@ -13,6 +16,82 @@ interface DashboardProps {
   watchlists: WatchlistItem[];
   onTriggerAI: () => void;
   onSelectStock: (symbol: string) => void;
+}
+
+interface GlobalMarketItem {
+  key: string;
+  name: string;
+  price: number;
+  price_text?: string;
+  pct_chg: string;
+  pct_num: number;
+  unit?: string;
+  impact_hint?: string;
+  change_bp?: number;
+  change_bp_text?: string;
+  source?: string;
+}
+
+interface GlobalMarketsData {
+  us_indices: GlobalMarketItem[];
+  china_proxy: GlobalMarketItem[];
+  fx_rates_commodities: GlobalMarketItem[];
+  sentiment?: {
+    regime: 'RISK_ON' | 'NEUTRAL' | 'RISK_OFF' | 'UNKNOWN';
+    label: string;
+    score: number;
+    summary: string;
+  };
+  updated_at?: string;
+  status?: 'live' | 'partial' | 'stale' | 'unavailable';
+  sources?: string[];
+}
+
+interface PolicyEventItem {
+  id: number;
+  title: string;
+  summary: string;
+  region: string;
+  policy_category: string;
+  sentiment: string;
+  affected_sectors: string[];
+  importance: number;
+  source: string;
+  url?: string;
+  published_at: string;
+  published_date: string;
+  is_pinned: boolean;
+  is_manual: boolean;
+}
+
+interface EconomicCalendarItem {
+  id: number;
+  event_date: string;
+  event_time: string;
+  day_badge: string;
+  country: string;
+  event_type: string;
+  title: string;
+  importance: number;
+  previous_val?: string;
+  consensus_val?: string;
+  actual_val?: string;
+  surprise_tag: string;
+  impact_note?: string;
+  source: string;
+  is_imminent: boolean;
+}
+
+interface MacroRegimeData {
+  regime: 'RISK_ON' | 'NEUTRAL' | 'RISK_OFF';
+  label: string;
+  score: number;
+  global_score: number;
+  policy_bias: string;
+  policy_counts?: { bullish: number; bearish: number; total: number };
+  event_window_warning?: string | null;
+  upcoming_alert_count?: number;
+  position_guidance: string;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -36,12 +115,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
       source: string;
       url: string;
     }[];
+    global_markets?: GlobalMarketsData;
+    policy_events?: PolicyEventItem[];
+    economic_calendar?: EconomicCalendarItem[];
+    upcoming_alerts?: EconomicCalendarItem[];
+    macro_regime?: MacroRegimeData;
     meta?: { updated_at: string; status: 'live' | 'partial_fallback'; fallback_sections: string[] };
   } | null>(null);
   const [macroError, setMacroError] = useState(false);
   const [isTelegraphModalOpen, setIsTelegraphModalOpen] = useState(false);
   const [isRefreshingNews, setIsRefreshingNews] = useState(false);
   const [telegraphFilter, setTelegraphFilter] = useState<'all' | 'important'>('all');
+  const [intelTab, setIntelTab] = useState<'telegraph' | 'policy' | 'calendar'>('telegraph');
+  const [isPolicyModalOpen, setIsPolicyModalOpen] = useState(false);
+  const [isSubmittingPolicy, setIsSubmittingPolicy] = useState(false);
+  const [isBriefingModalOpen, setIsBriefingModalOpen] = useState(false);
+  const [briefingContent, setBriefingContent] = useState('');
+  const [briefingMeta, setBriefingMeta] = useState<{ generated_at?: string; provider_model?: string; input_summary?: string } | null>(null);
+  const [isGeneratingBriefing, setIsGeneratingBriefing] = useState(false);
+  const [isPushingBriefing, setIsPushingBriefing] = useState(false);
+  const [pushBriefingMsg, setPushBriefingMsg] = useState<string | null>(null);
+  const [newPolicy, setNewPolicy] = useState({
+    title: '',
+    summary: '',
+    region: '中国',
+    policy_category: '货币政策',
+    sentiment: '利好',
+    affected_sectors: '',
+    valid_days: 14,
+  });
 
   useEffect(() => {
     fetchMacro();
@@ -51,7 +153,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const isForce = force === true;
     try {
       if (isForce) setIsRefreshingNews(true);
-      const res = await axios.get('/api/v1/stocks/market-macro');
+      const url = isForce ? '/api/v1/stocks/market-macro?force_refresh=true' : '/api/v1/stocks/market-macro';
+      const res = await axios.get(url);
       setMacroData(res.data);
       setMacroError(false);
     } catch (err) {
@@ -59,6 +162,128 @@ export const Dashboard: React.FC<DashboardProps> = ({
       setMacroError(true);
     } finally {
       if (isForce) setIsRefreshingNews(false);
+    }
+  };
+
+  const handleCreatePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPolicy.title.trim()) return;
+    try {
+      setIsSubmittingPolicy(true);
+      await axios.post('/api/v1/stocks/macro-policies', {
+        ...newPolicy,
+        importance: 5,
+        is_pinned: true,
+      });
+      setIsPolicyModalOpen(false);
+      setNewPolicy({
+        title: '',
+        summary: '',
+        region: '中国',
+        policy_category: '货币政策',
+        sentiment: '利好',
+        affected_sectors: '',
+        valid_days: 14,
+      });
+      setIntelTab('policy');
+      await fetchMacro(false);
+    } catch (err) {
+      console.error('Failed to create manual policy event:', err);
+    } finally {
+      setIsSubmittingPolicy(false);
+    }
+  };
+
+  const handleTogglePinPolicy = async (eventId: number) => {
+    try {
+      await axios.patch(`/api/v1/stocks/macro-policies/${eventId}/pin`);
+      await fetchMacro(false);
+    } catch (err) {
+      console.error('Failed to toggle pin:', err);
+    }
+  };
+
+  const handleDeletePolicy = async (eventId: number) => {
+    try {
+      await axios.delete(`/api/v1/stocks/macro-policies/${eventId}`);
+      await fetchMacro(false);
+    } catch (err) {
+      console.error('Failed to delete policy event:', err);
+    }
+  };
+
+  const openBriefingModal = async () => {
+    setIsBriefingModalOpen(true);
+    setPushBriefingMsg(null);
+    if (!briefingContent) {
+      try {
+        const res = await axios.get('/api/v1/ai/reports/latest?report_type=PREMARKET_BRIEFING');
+        if (res.data?.report?.content_md) {
+          setBriefingContent(res.data.report.content_md);
+          setBriefingMeta({
+            generated_at: res.data.report.generated_at,
+            provider_model: res.data.report.provider_model,
+            input_summary: res.data.report.input_summary,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to fetch latest premarket briefing:', err);
+      }
+    }
+  };
+
+  const handleGenerateBriefing = async () => {
+    try {
+      setIsGeneratingBriefing(true);
+      setPushBriefingMsg(null);
+      setBriefingContent('');
+      setBriefingMeta({ generated_at: '实时生成中...' });
+
+      const resp = await fetch('/api/v1/ai/premarket-briefing/stream', { method: 'POST' });
+      if (!resp.ok || !resp.body) {
+        setBriefingContent('生成盘前早报失败，请检查后端服务状态。');
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let acc = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        acc += decoder.decode(value, { stream: true });
+        setBriefingContent(acc);
+      }
+      setBriefingMeta({
+        generated_at: new Date().toLocaleString('zh-CN', { hour12: false }),
+        input_summary: '实时生成（已保存至历史报告）',
+      });
+    } catch (err) {
+      console.error('Failed to generate premarket briefing:', err);
+      setBriefingContent('生成盘前早报时发生网络异常，请稍后重试。');
+    } finally {
+      setIsGeneratingBriefing(false);
+    }
+  };
+
+  const handlePushBriefingToWechat = async () => {
+    if (!briefingContent.trim()) return;
+    try {
+      setIsPushingBriefing(true);
+      setPushBriefingMsg(null);
+      const res = await axios.post('/api/v1/ai/push-review', {
+        title: `🌅 A股盘前外盘与政策早报 (${new Date().toLocaleDateString('zh-CN')})`,
+        content_md: briefingContent,
+      });
+      if (res.data?.status === 'success') {
+        setPushBriefingMsg('✅ 已推送至微信，请在手机查收');
+      } else {
+        setPushBriefingMsg(`⚠️ 推送结果：${res.data?.detail || '请检查微信推送配置'}`);
+      }
+    } catch (err: any) {
+      setPushBriefingMsg(`⚠️ ${err?.response?.data?.detail || '推送失败，请先在设置中开启微信推送'}`);
+    } finally {
+      setIsPushingBriefing(false);
     }
   };
 
@@ -194,7 +419,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="p-1.5 bg-indigo-950/80 border border-indigo-700/50 rounded-lg text-indigo-400">
               <Globe className="w-4 h-4" />
             </div>
-            <h2 className="text-sm font-bold text-slate-100">大盘全景、资金风向与热点消息面</h2>
+            <h2 className="text-sm font-bold text-slate-100">大盘全景、全球外盘与中美宏观政策</h2>
             <span className={`px-2 py-0.5 text-[10px] border rounded-full font-mono ${
               macroData?.meta?.status === 'partial_fallback' 
                 ? 'bg-amber-950/60 text-amber-300 border-amber-800/60' 
@@ -202,14 +427,51 @@ export const Dashboard: React.FC<DashboardProps> = ({
             }`}>
               {macroData?.meta?.status === 'partial_fallback' ? '部分演示数据' : '实时行情'}
             </span>
+            {macroData?.macro_regime && (
+              <span
+                title={macroData.macro_regime.position_guidance}
+                className={`px-2 py-0.5 text-[10px] border rounded-full font-semibold cursor-help ${
+                  macroData.macro_regime.regime === 'RISK_ON'
+                    ? 'bg-rose-950/60 text-rose-300 border-rose-700/60'
+                    : macroData.macro_regime.regime === 'RISK_OFF'
+                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
+                    : 'bg-indigo-950/60 text-indigo-300 border-indigo-700/60'
+                }`}
+              >
+                🧭 {macroData.macro_regime.label} · {macroData.macro_regime.score}分 (政策:{macroData.macro_regime.policy_bias})
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-400">
-            {macroData?.meta?.updated_at && <span>更新于 {macroData.meta.updated_at}</span>}
-            <button onClick={fetchMacro} className="p-1 text-slate-400 hover:text-indigo-300 rounded" title="刷新市场数据">
-              <RefreshCw className="w-3.5 h-3.5" />
+            <button
+              onClick={openBriefingModal}
+              className="px-2.5 py-1 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 text-amber-200 border border-amber-700/50 flex items-center gap-1 font-semibold transition-colors"
+              title="查看或生成今日盘前外盘、中美政策与持仓应对早报（交易日08:35自动生成推送）"
+            >
+              <Sunrise className="w-3.5 h-3.5 text-amber-400" />
+              <span>盘前早报</span>
+            </button>
+            {macroData?.meta?.updated_at && <span className="hidden sm:inline">更新于 {macroData.meta.updated_at}</span>}
+            <button onClick={() => fetchMacro(true)} className="p-1 text-slate-400 hover:text-indigo-300 rounded" title="强制刷新全市场与外盘数据">
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingNews ? 'animate-spin text-indigo-400' : ''}`} />
             </button>
           </div>
         </div>
+
+        {macroData?.macro_regime?.event_window_warning && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-700/50 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>{macroData.macro_regime.event_window_warning}</span>
+            </div>
+            <button
+              onClick={() => setIntelTab('calendar')}
+              className="text-[11px] font-semibold text-amber-300 hover:text-amber-100 whitespace-nowrap underline"
+            >
+              查看日历
+            </button>
+          </div>
+        )}
 
         {macroData?.meta?.status === 'partial_fallback' && (
           <div className="flex items-center gap-2 rounded-xl border border-amber-800/50 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
@@ -236,13 +498,91 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div className="flex items-baseline justify-between mt-1">
                     <span className="text-sm sm:text-base font-bold font-mono text-slate-100">{idx.price.toFixed(2)}</span>
                     <span className={`text-xs font-mono font-bold flex items-center ${isUp ? 'text-rose-400' : 'text-emerald-400'}`}>
-                      {isUp ? '+' : ''}{idx.pct_chg}
+                      {idx.pct_chg}
                     </span>
                   </div>
                 </div>
               );
             })}
           </div>
+        )}
+
+        {/* Global Cross-Market, China Proxies & FX/Rates Strip */}
+        {macroData?.global_markets && (
+          (macroData.global_markets.us_indices?.length > 0 ||
+            macroData.global_markets.china_proxy?.length > 0 ||
+            macroData.global_markets.fx_rates_commodities?.length > 0) && (
+            <div className="bg-slate-950/65 border border-slate-800/90 rounded-xl p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                    <Compass className="w-3.5 h-3.5 text-sky-400" />
+                    全球外盘、中国资产先行风向标与汇率美债
+                  </span>
+                  {macroData.global_markets.sentiment && macroData.global_markets.sentiment.regime !== 'UNKNOWN' && (
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-full border ${
+                        macroData.global_markets.sentiment.regime === 'RISK_ON'
+                          ? 'bg-rose-950/60 text-rose-300 border-rose-700/50'
+                          : macroData.global_markets.sentiment.regime === 'RISK_OFF'
+                          ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
+                          : 'bg-amber-950/50 text-amber-300 border-amber-700/50'
+                      }`}
+                    >
+                      {macroData.global_markets.sentiment.label} · {macroData.global_markets.sentiment.score}分
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-slate-500">
+                  悬停指标可查看对 A 股传导说明 · 已同步注入 AI 诊断与选股
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+                {[
+                  { title: '美股与科技映射', badge: 'text-sky-400', items: macroData.global_markets.us_indices || [] },
+                  { title: '中概 / A50 / 港股先行', badge: 'text-indigo-400', items: macroData.global_markets.china_proxy || [] },
+                  { title: '汇率 · 美债 · 大宗商品', badge: 'text-amber-400', items: macroData.global_markets.fx_rates_commodities || [] },
+                ].map((group) => (
+                  group.items.length > 0 && (
+                    <div key={group.title} className="bg-slate-900/55 border border-slate-800/70 rounded-lg p-2 space-y-1.5">
+                      <div className={`text-[10px] font-bold tracking-wide ${group.badge}`}>{group.title}</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {group.items.map((item) => {
+                          const isUp = item.pct_num >= 0;
+                          // For USDCNH and US10Y, rising usually means headwind for A-share growth, keep neutral-to-standard red/green for price move and show hint on hover
+                          return (
+                            <div
+                              key={item.key}
+                              title={item.impact_hint || item.name}
+                              className="bg-slate-950/75 border border-slate-800/80 hover:border-slate-700 rounded-md px-2 py-1.5 flex flex-col justify-between transition-colors cursor-help"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] text-slate-400 truncate">{item.name}</span>
+                                <span className={`text-[10px] font-mono font-bold flex-shrink-0 ${isUp ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                  {item.change_bp_text && item.key === 'US10Y' ? item.change_bp_text : item.pct_chg}
+                                </span>
+                              </div>
+                              <div className="text-xs font-mono font-semibold text-slate-100 mt-0.5">
+                                {item.price_text || `${item.price}${item.unit || ''}`}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )
+                ))}
+              </div>
+
+              {macroData.global_markets.sentiment?.summary && (
+                <div className="text-[11px] text-slate-400 bg-slate-900/40 border border-slate-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                  <span className="text-sky-400 font-semibold mr-1">跨市场简评：</span>
+                  {macroData.global_markets.sentiment.summary}
+                </div>
+              )}
+            </div>
+          )
         )}
 
         {/* Hot Sectors & Headlines Dual Panel */}
@@ -267,85 +607,254 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            {/* Latest News Headlines (Cailianpress 7x24H Telegraph) */}
-            <div className="lg:col-span-2 bg-slate-950/70 border border-slate-800/90 rounded-xl p-3 space-y-2 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                    <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                    <span className="text-rose-400 font-extrabold tracking-wide">财联社</span>
-                    <span>7×24H 实时电报</span>
-                  </span>
-                  <span className="hidden sm:inline-block px-1.5 py-0.5 rounded text-[10px] bg-rose-950/60 text-rose-300 border border-rose-800/40">
-                    官方权威源
-                  </span>
+            {/* 3-Tab Intelligence Panel: Telegraph / 7-Day Policy Memory / Economic Calendar */}
+            <div className="lg:col-span-2 bg-slate-950/70 border border-slate-800/90 rounded-xl p-3 space-y-2.5 flex flex-col justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 bg-slate-900/90 p-0.5 rounded-lg border border-slate-800/90">
+                  <button
+                    onClick={() => setIntelTab('telegraph')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                      intelTab === 'telegraph'
+                        ? 'bg-rose-950/80 text-rose-300 border border-rose-700/50'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                    <span>财联社电报</span>
+                  </button>
+                  <button
+                    onClick={() => setIntelTab('policy')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                      intelTab === 'policy'
+                        ? 'bg-indigo-950/80 text-indigo-300 border border-indigo-700/50'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Landmark className="w-3 h-3" />
+                    <span>7日政策记忆</span>
+                    {(macroData.policy_events?.length || 0) > 0 && (
+                      <span className="px-1 rounded bg-indigo-900/70 text-[9px] font-mono">
+                        {macroData.policy_events?.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => setIntelTab('calendar')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                      intelTab === 'calendar'
+                        ? 'bg-amber-950/80 text-amber-300 border border-amber-700/50'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Calendar className="w-3 h-3" />
+                    <span>中美财经日历</span>
+                    {(macroData.upcoming_alerts?.length || 0) > 0 && (
+                      <span className="px-1 rounded bg-amber-900/80 text-amber-200 text-[9px] font-mono">
+                        {macroData.upcoming_alerts?.length}预警
+                      </span>
+                    )}
+                  </button>
                 </div>
+
                 <div className="flex items-center space-x-1.5">
+                  {intelTab === 'policy' && (
+                    <button
+                      onClick={() => setIsPolicyModalOpen(true)}
+                      className="text-[11px] bg-indigo-600/80 hover:bg-indigo-500 text-white px-2 py-0.5 rounded-md flex items-center gap-0.5 font-medium transition-colors"
+                      title="手动录入重磅政策并置顶注入 AI 记忆"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>录入政策</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => fetchMacro(true)}
                     disabled={isRefreshingNews}
                     className="p-1 hover:bg-slate-800/60 rounded text-slate-400 hover:text-slate-200 transition-colors"
-                    title="刷新最新电报"
+                    title="强制刷新电报、政策与财经日历"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingNews ? 'animate-spin text-indigo-400' : ''}`} />
                   </button>
-                  <button
-                    onClick={() => setIsTelegraphModalOpen(true)}
-                    className="text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-0.5 px-1 py-0.5"
-                  >
-                    <span>全部电报</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </button>
+                  {intelTab === 'telegraph' && (
+                    <button
+                      onClick={() => setIsTelegraphModalOpen(true)}
+                      className="text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-0.5 px-1 py-0.5"
+                    >
+                      <span>全部电报</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* News Stream List */}
-              <div className="space-y-1.5 max-h-[85px] overflow-y-auto pr-1">
-                {macroData.latest_news_detail && macroData.latest_news_detail.length > 0 ? (
-                  macroData.latest_news_detail.slice(0, 5).map((item, i) => (
-                    <div 
-                      key={item.id || i} 
-                      className="text-xs text-slate-300 flex items-center justify-between gap-2 py-0.5 group hover:bg-slate-900/60 rounded px-1 transition-colors"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-[10px] font-mono text-slate-400 flex-shrink-0">
-                          {item.time?.slice(0, 5) || ''}
-                        </span>
-                        {item.is_important && (
-                          <span className="px-1 py-0.2 rounded text-[9px] bg-rose-950/80 text-rose-300 border border-rose-700/50 flex-shrink-0 font-medium">
-                            重磅
+              {/* Tab 1: Cailianpress Live Telegraph */}
+              {intelTab === 'telegraph' && (
+                <div className="space-y-1.5 max-h-[115px] overflow-y-auto pr-1">
+                  {macroData.latest_news_detail && macroData.latest_news_detail.length > 0 ? (
+                    macroData.latest_news_detail.slice(0, 6).map((item, i) => (
+                      <div 
+                        key={item.id || i} 
+                        className="text-xs text-slate-300 flex items-center justify-between gap-2 py-0.5 group hover:bg-slate-900/60 rounded px-1 transition-colors"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[10px] font-mono text-slate-400 flex-shrink-0">
+                            {item.time?.slice(0, 5) || ''}
                           </span>
-                        )}
+                          {item.is_important && (
+                            <span className="px-1 py-0.2 rounded text-[9px] bg-rose-950/80 text-rose-300 border border-rose-700/50 flex-shrink-0 font-medium">
+                              重磅
+                            </span>
+                          )}
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={item.content || item.title}
+                            className="truncate hover:text-rose-300 transition-colors"
+                          >
+                            {item.title}
+                          </a>
+                        </div>
                         <a
                           href={item.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title={item.content || item.title}
-                          className="truncate hover:text-rose-300 transition-colors"
+                          className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-400 flex-shrink-0"
+                          title="查看财联社原文"
                         >
-                          {item.title}
+                          <ExternalLink className="w-3 h-3" />
                         </a>
                       </div>
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-400 flex-shrink-0"
-                        title="查看财联社原文"
+                    ))
+                  ) : (
+                    macroData.latest_news.map((news, i) => (
+                      <div key={i} className="text-xs text-slate-300 truncate flex items-center space-x-2 py-0.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 flex-shrink-0" />
+                        <span className="truncate">{news}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* Tab 2: 7-Day Persisted China/US Policy Memory Bank */}
+              {intelTab === 'policy' && (
+                <div className="space-y-1.5 max-h-[115px] overflow-y-auto pr-1">
+                  {macroData.policy_events && macroData.policy_events.length > 0 ? (
+                    macroData.policy_events.map((ev) => (
+                      <div
+                        key={ev.id}
+                        title={ev.summary}
+                        className="text-xs text-slate-200 flex items-center justify-between gap-2 py-1 px-1.5 rounded bg-slate-900/50 border border-slate-800/70 hover:border-indigo-700/50 transition-colors group"
                       >
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10px] font-mono text-slate-400 flex-shrink-0">{ev.published_date}</span>
+                          <span className={`px-1 py-0.2 rounded text-[9px] font-semibold flex-shrink-0 border ${
+                            ev.region === '美国'
+                              ? 'bg-sky-950/70 text-sky-300 border-sky-800/50'
+                              : ev.region === '全球'
+                              ? 'bg-purple-950/70 text-purple-300 border-purple-800/50'
+                              : 'bg-rose-950/60 text-rose-300 border-rose-800/50'
+                          }`}>
+                            {ev.region}
+                          </span>
+                          <span className="px-1 py-0.2 rounded text-[9px] bg-slate-800 text-slate-300 flex-shrink-0">
+                            {ev.policy_category}
+                          </span>
+                          <span className={`px-1 py-0.2 rounded text-[9px] font-semibold flex-shrink-0 ${
+                            ev.sentiment === '利好'
+                              ? 'bg-rose-950/80 text-rose-300'
+                              : ev.sentiment === '利空'
+                              ? 'bg-emerald-950/80 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}>
+                            {ev.sentiment}
+                          </span>
+                          <span className="truncate">{ev.title}</span>
+                          {ev.affected_sectors?.length > 0 && (
+                            <span className="hidden xl:inline-block text-[10px] text-indigo-300/80 flex-shrink-0">
+                              [{ev.affected_sectors.slice(0, 2).join('/')}]
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 flex-shrink-0">
+                          <button
+                            onClick={() => handleTogglePinPolicy(ev.id)}
+                            className={`p-0.5 rounded transition-colors ${
+                              ev.is_pinned ? 'text-amber-400' : 'opacity-0 group-hover:opacity-100 text-slate-500 hover:text-amber-300'
+                            }`}
+                            title={ev.is_pinned ? '已置顶(长期注入AI)，点击取消' : '置顶该政策，长期注入AI记忆'}
+                          >
+                            <Pin className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => handleDeletePolicy(ev.id)}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-500 hover:text-rose-400 transition-colors"
+                            title="移除该政策记忆"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-xs text-slate-400 py-4 text-center">
+                      暂未沉淀重磅中美政策记忆，可点击右上角「录入政策」手动置顶重要政策。
                     </div>
-                  ))
-                ) : (
-                  macroData.latest_news.map((news, i) => (
-                    <div key={i} className="text-xs text-slate-300 truncate flex items-center space-x-2 py-0.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 flex-shrink-0" />
-                      <span className="truncate">{news}</span>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 3: China/US Economic Calendar */}
+              {intelTab === 'calendar' && (
+                <div className="space-y-1.5 max-h-[115px] overflow-y-auto pr-1">
+                  {macroData.economic_calendar && macroData.economic_calendar.length > 0 ? (
+                    macroData.economic_calendar.map((cal) => (
+                      <div
+                        key={cal.id}
+                        title={cal.impact_note || cal.title}
+                        className={`text-xs flex items-center justify-between gap-2 py-1 px-1.5 rounded border transition-colors ${
+                          cal.is_imminent
+                            ? 'bg-amber-950/30 border-amber-700/50 text-amber-100'
+                            : 'bg-slate-900/50 border-slate-800/70 text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`px-1 py-0.2 rounded text-[9px] font-mono font-bold flex-shrink-0 ${
+                            cal.day_badge === '今日'
+                              ? 'bg-rose-950/80 text-rose-300 border border-rose-700/50'
+                              : cal.day_badge === '明日'
+                              ? 'bg-amber-950/80 text-amber-300 border border-amber-700/50'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}>
+                            {cal.day_badge} {cal.event_time}
+                          </span>
+                          <span className="px-1 py-0.2 rounded text-[9px] bg-slate-800 text-sky-300 flex-shrink-0">
+                            {cal.country}
+                          </span>
+                          <span className="text-[10px] text-amber-400 flex-shrink-0">
+                            {'★'.repeat(Math.min(5, Math.max(1, cal.importance)))}
+                          </span>
+                          <span className="truncate">{cal.title}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-shrink-0 text-[10px] font-mono text-slate-400">
+                          {cal.previous_val && <span>前:{cal.previous_val}</span>}
+                          {cal.consensus_val && <span className="text-sky-300">预:{cal.consensus_val}</span>}
+                          {cal.actual_val ? (
+                            <span className="text-rose-300 font-bold">公:{cal.actual_val}</span>
+                          ) : (
+                            <span className="text-slate-500">{cal.surprise_tag}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-xs text-slate-400 py-4 text-center">
+                      近期暂无高星级中美宏观财经日程。
                     </div>
-                  ))
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -723,6 +1232,200 @@ export const Dashboard: React.FC<DashboardProps> = ({
               >
                 关闭
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Policy Memory Input Modal */}
+      {isPolicyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950/60">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-sm font-bold text-slate-100">录入重大宏观/政策事件（置顶注入 AI 记忆）</h3>
+              </div>
+              <button
+                onClick={() => setIsPolicyModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-200 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreatePolicy} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">政策/事件标题 *</label>
+                <input
+                  type="text"
+                  required
+                  value={newPolicy.title}
+                  onChange={(e) => setNewPolicy({ ...newPolicy, title: e.target.value })}
+                  placeholder="例如：美联储宣布降息25bp并释放鸽派点阵图 / 政治局会议强调财政加力"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-slate-400 mb-1">地区</label>
+                  <select
+                    value={newPolicy.region}
+                    onChange={(e) => setNewPolicy({ ...newPolicy, region: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  >
+                    <option value="中国">中国</option>
+                    <option value="美国">美国</option>
+                    <option value="全球">全球</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">政策类别</label>
+                  <select
+                    value={newPolicy.policy_category}
+                    onChange={(e) => setNewPolicy({ ...newPolicy, policy_category: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  >
+                    <option value="货币政策">货币政策</option>
+                    <option value="财政政策">财政政策</option>
+                    <option value="产业政策">产业政策</option>
+                    <option value="关税地缘">关税地缘</option>
+                    <option value="市场监管">市场监管</option>
+                    <option value="宏观数据">宏观数据</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">情绪方向</label>
+                  <select
+                    value={newPolicy.sentiment}
+                    onChange={(e) => setNewPolicy({ ...newPolicy, sentiment: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  >
+                    <option value="利好">利好</option>
+                    <option value="利空">利空</option>
+                    <option value="中性">中性</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block text-slate-400 mb-1">受影响板块（逗号分隔）</label>
+                  <input
+                    type="text"
+                    value={newPolicy.affected_sectors}
+                    onChange={(e) => setNewPolicy({ ...newPolicy, affected_sectors: e.target.value })}
+                    placeholder="例如：半导体/芯片,AI算力,高股息"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">保留天数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={newPolicy.valid_days}
+                    onChange={(e) => setNewPolicy({ ...newPolicy, valid_days: Number(e.target.value) || 14 })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">核心要点/解读（可选）</label>
+                <textarea
+                  rows={3}
+                  value={newPolicy.summary}
+                  onChange={(e) => setNewPolicy({ ...newPolicy, summary: e.target.value })}
+                  placeholder="补充政策细节或市场预期差，AI 在单股诊断、持仓复盘与选股时会直接引用..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPolicyModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPolicy}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50"
+                >
+                  {isSubmittingPolicy ? '保存中...' : '置顶并注入 AI 记忆'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Market Global & Policy Briefing Modal */}
+      {isBriefingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-3xl max-h-[85vh] shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-800 bg-slate-950/70">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-amber-950/80 border border-amber-700/50 text-amber-400">
+                  <Sunrise className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">盘前外盘、中美政策与持仓应对早报</h3>
+                  <p className="text-[11px] text-slate-400">
+                    交易日 08:35 自动拉取隔夜外盘并推送微信 · 也可随时一键实时生成
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleGenerateBriefing}
+                  disabled={isGeneratingBriefing}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${isGeneratingBriefing ? 'animate-spin' : ''}`} />
+                  <span>{isGeneratingBriefing ? '正在生成...' : '生成最新早报'}</span>
+                </button>
+                <button
+                  onClick={handlePushBriefingToWechat}
+                  disabled={isPushingBriefing || !briefingContent || isGeneratingBriefing}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isPushingBriefing ? '推送中...' : '推到微信'}</span>
+                </button>
+                <button
+                  onClick={() => setIsBriefingModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {(briefingMeta?.generated_at || pushBriefingMsg) && (
+              <div className="px-5 py-2 bg-slate-950/40 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>
+                  {briefingMeta?.generated_at ? `生成时间：${briefingMeta.generated_at}` : ''}
+                  {briefingMeta?.input_summary ? ` · ${briefingMeta.input_summary}` : ''}
+                </span>
+                {pushBriefingMsg && <span className="text-amber-300 font-medium">{pushBriefingMsg}</span>}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {briefingContent ? (
+                <div className="prose prose-invert prose-sm max-w-none prose-headings:text-slate-100 prose-p:text-slate-300 prose-li:text-slate-300 prose-strong:text-amber-200">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{briefingContent}</ReactMarkdown>
+                </div>
+              ) : (
+                <div className="py-14 text-center space-y-3">
+                  <Sunrise className="w-10 h-10 text-amber-400/70 mx-auto" />
+                  <p className="text-sm text-slate-300 font-medium">暂无已保存的盘前早报</p>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    系统将在每个交易日 08:35 自动汇总隔夜美股、中概 A50、离岸人民币、10 年美债、近 7 日中美政策与您的持仓生成早报并推送微信；您也可以点击上方「生成最新早报」立即体验。
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>

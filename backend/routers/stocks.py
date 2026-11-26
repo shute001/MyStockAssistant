@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from pydantic import BaseModel
-from database import get_db, Stock, Position, Watchlist, PositionCondition, AlertNotification, bj_now
+from database import get_db, Stock, Position, Watchlist, PositionCondition, AlertNotification, MacroPolicyEvent, bj_now
 from services.market_data import MarketDataService
 from services.condition_engine import ConditionEngine
 
@@ -601,9 +601,96 @@ def get_market_health():
     return MarketDataService.get_data_health()
 
 @router.get("/market-macro")
-def get_market_macro():
-    """Fetch real-time A-Share Major Indices, Hot Sectors and Live News Headlines"""
-    return MarketDataService.get_market_macro_context()
+def get_market_macro(force_refresh: bool = Query(False)):
+    """Fetch real-time A-Share Major Indices, Global Cross-Market Context, 7-Day Policy Memory, Economic Calendar & News"""
+    return MarketDataService.get_market_macro_context(force_refresh=force_refresh)
+
+
+class ManualPolicyCreate(BaseModel):
+    title: str
+    summary: Optional[str] = None
+    region: Optional[str] = "中国"
+    policy_category: Optional[str] = "产业政策"
+    sentiment: Optional[str] = "中性"
+    affected_sectors: Optional[str] = None
+    importance: Optional[int] = 5
+    valid_days: Optional[int] = 14
+    is_pinned: Optional[bool] = True
+
+
+@router.get("/macro-intelligence")
+def get_macro_intelligence(
+    force_refresh: bool = Query(False),
+    db: Session = Depends(get_db)
+):
+    """Fetch 7-day persistent China/US policy memory, upcoming 7-day economic calendar, and composite macro regime."""
+    from services.macro_intelligence import MacroIntelligenceService
+    global_ctx = MarketDataService.get_global_macro_context(force_refresh=force_refresh)
+    return MacroIntelligenceService.get_macro_intelligence_snapshot(
+        global_sentiment=global_ctx.get("sentiment"),
+        force_refresh=force_refresh,
+        db=db,
+    )
+
+
+@router.post("/macro-policies")
+def create_manual_macro_policy(req: ManualPolicyCreate, db: Session = Depends(get_db)):
+    """Manually add and pin a custom China/US macro policy or major news event into AI's persistent memory."""
+    if not req.title or len(req.title.strip()) < 3:
+        raise HTTPException(status_code=400, detail="政策标题不能少于3个字")
+    from services.macro_intelligence import MacroIntelligenceService
+    ev = MacroIntelligenceService.add_manual_policy_event(
+        db=db,
+        title=req.title,
+        summary=req.summary,
+        region=req.region or "中国",
+        policy_category=req.policy_category or "产业政策",
+        sentiment=req.sentiment or "中性",
+        affected_sectors=req.affected_sectors,
+        importance=req.importance or 5,
+        valid_days=req.valid_days or 14,
+        is_pinned=True if req.is_pinned is None else req.is_pinned,
+    )
+    return {
+        "status": "success",
+        "event": {
+            "id": ev.id,
+            "title": ev.title,
+            "summary": ev.summary,
+            "region": ev.region,
+            "policy_category": ev.policy_category,
+            "sentiment": ev.sentiment,
+            "affected_sectors": [s.strip() for s in (ev.affected_sectors or "").split(",") if s.strip()],
+            "importance": ev.importance,
+            "source": ev.source,
+            "published_at": ev.published_at.strftime("%Y-%m-%d %H:%M") if ev.published_at else "",
+            "published_date": ev.published_at.strftime("%m-%d") if ev.published_at else "",
+            "is_pinned": bool(ev.is_pinned),
+            "is_manual": bool(ev.is_manual),
+        }
+    }
+
+
+@router.patch("/macro-policies/{event_id}/pin")
+def toggle_pin_macro_policy(event_id: int, db: Session = Depends(get_db)):
+    """Toggle pinned status for a persisted macro policy event."""
+    ev = db.query(MacroPolicyEvent).filter(MacroPolicyEvent.id == event_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="政策事件不存在")
+    ev.is_pinned = not bool(ev.is_pinned)
+    db.commit()
+    return {"status": "success", "id": ev.id, "is_pinned": bool(ev.is_pinned)}
+
+
+@router.delete("/macro-policies/{event_id}")
+def delete_macro_policy(event_id: int, db: Session = Depends(get_db)):
+    """Delete a macro policy event from the memory bank."""
+    ev = db.query(MacroPolicyEvent).filter(MacroPolicyEvent.id == event_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="政策事件不存在")
+    db.delete(ev)
+    db.commit()
+    return {"status": "success", "deleted_id": event_id}
 
 class KlineSyncRequest(BaseModel):
     symbol: Optional[str] = None

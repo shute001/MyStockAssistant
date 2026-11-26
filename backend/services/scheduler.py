@@ -2,7 +2,7 @@ import logging
 import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from database import SessionLocal, Position, Watchlist, Stock, AnalysisReport
+from database import SessionLocal, Position, Watchlist, Stock, AnalysisReport, bj_now
 from services.market_data import MarketDataService
 from services.llm_engine import MultiLLMEngine
 from config import settings
@@ -41,7 +41,8 @@ async def run_daily_portfolio_analysis():
             logger.info("No positions or watchlist stocks found for auto-analysis.")
             return
 
-        prompt = MultiLLMEngine.build_portfolio_prompt(portfolio_payload, watchlist_payload)
+        macro_context = MarketDataService.get_market_macro_context()
+        prompt = MultiLLMEngine.build_portfolio_prompt(portfolio_payload, watchlist_payload, macro_context=macro_context)
 
         # Collect complete report content
         report_content = ""
@@ -88,11 +89,111 @@ async def run_condition_check():
     finally:
         db.close()
 
+async def run_premarket_macro_briefing(push_wechat: bool = True):
+    """Daily pre-market global overnight & China/US policy briefing running at 08:35 Mon-Fri"""
+    logger.info("Starting daily 08:35 pre-market global & policy briefing task...")
+    db = SessionLocal()
+    try:
+        from database import PushConfig
+        from services.notifier import send_wechat_notification
+        from routers.account import get_account_fund_summary
+
+        macro_context = MarketDataService.get_market_macro_context(force_refresh=True)
+        positions = db.query(Position).filter(Position.current_volume > 0).all()
+        watchlists = db.query(Watchlist).limit(15).all()
+
+        pos_symbols = [p.symbol for p in positions]
+        quotes_map = MarketDataService.get_batch_realtime_quotes(pos_symbols) if pos_symbols else {}
+
+        pos_payload = []
+        for p in positions:
+            stock = db.query(Stock).filter(Stock.symbol == p.symbol).first()
+            q = quotes_map.get(p.symbol, {})
+            pos_payload.append({
+                "symbol": p.symbol,
+                "name": q.get("name") or (stock.name if stock else p.symbol),
+                "industry": stock.industry if stock else None,
+                "cost_price": p.cost_price,
+                "current_price": q.get("current_price") or p.cost_price,
+                "current_volume": p.current_volume,
+                "strategy_tag": p.strategy_tag or "持仓",
+            })
+
+        watch_payload = []
+        for w in watchlists[:12]:
+            stock = db.query(Stock).filter(Stock.symbol == w.symbol).first()
+            watch_payload.append({
+                "symbol": w.symbol,
+                "name": stock.name if stock else w.symbol,
+                "category": w.category or "自选股",
+                "target_buy_price": w.target_buy_price,
+            })
+
+        account_fund_info = get_account_fund_summary(db)
+        prompt = MultiLLMEngine.build_premarket_briefing_prompt(
+            macro_context=macro_context,
+            positions=pos_payload,
+            watchlists=watch_payload,
+            account_fund_info=account_fund_info,
+        )
+
+        report_content = ""
+        async for chunk in MultiLLMEngine.generate_analysis_stream(
+            db,
+            prompt,
+            system_prompt="你是一位精炼、客观、重纪律的 A 股盘前策略总监，擅长将隔夜美股、汇率美债与中美政策精准传导至用户持仓应对。",
+            temperature=0.45,
+        ):
+            report_content += chunk
+
+        active_cfg = MultiLLMEngine.get_active_config(db)
+        regime_info = macro_context.get("macro_regime") or {}
+        summary_tag = f"盘前外盘与政策早报 ({regime_info.get('label', '宏观中性')} {regime_info.get('score', 50)}分, {len(pos_payload)}持仓)"
+
+        report = AnalysisReport(
+            report_type="PREMARKET_BRIEFING",
+            provider_model=active_cfg["model"],
+            input_summary=summary_tag,
+            content_md=report_content,
+            generated_at=bj_now(),
+        )
+        db.add(report)
+        db.commit()
+        logger.info(f"Pre-market briefing saved successfully. Report ID: {report.id}")
+
+        if push_wechat:
+            push_cfg = db.query(PushConfig).first()
+            if push_cfg and push_cfg.is_enabled and push_cfg.secret_key:
+                try:
+                    title = f"🌅 A股盘前早报 | {regime_info.get('label', '宏观中性')} ({bj_now().strftime('%m-%d')})"
+                    await send_wechat_notification(
+                        title=title,
+                        content_md=report_content,
+                        channel=push_cfg.channel,
+                        secret_key=push_cfg.secret_key,
+                    )
+                    logger.info("Pre-market briefing pushed to WeChat successfully.")
+                except Exception as pe:
+                    logger.warning(f"Failed pushing pre-market briefing to WeChat: {pe}")
+    except Exception as e:
+        logger.error(f"Error in pre-market briefing scheduler: {e}")
+    finally:
+        db.close()
+
+
 def start_scheduler():
     """Start APScheduler background runner"""
     if not scheduler.running:
         from apscheduler.triggers.combining import OrTrigger
         from apscheduler.triggers.cron import CronTrigger
+
+        # 08:35 Mon-Fri: Pre-market global overnight & China/US policy briefing + WeChat push
+        scheduler.add_job(
+            run_premarket_macro_briefing,
+            trigger=CronTrigger(day_of_week="mon-fri", hour=8, minute=35),
+            id="daily_premarket_briefing",
+            replace_existing=True
+        )
 
         scheduler.add_job(
             run_daily_portfolio_analysis,

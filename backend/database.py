@@ -559,6 +559,49 @@ class StrategyWeightRecord(Base):
 
 
 
+class MacroPolicyEvent(Base):
+
+    __tablename__ = "macro_policy_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_key = Column(String(128), unique=True, index=True, nullable=False)
+    title = Column(String(300), nullable=False)
+    summary = Column(Text, nullable=True)
+    region = Column(String(20), default="中国", index=True)          # 中国 | 美国 | 全球
+    policy_category = Column(String(30), default="产业政策", index=True)  # 货币政策 | 财政政策 | 产业政策 | 关税地缘 | 宏观数据 | 市场监管
+    sentiment = Column(String(20), default="中性")                    # 利好 | 利空 | 中性
+    affected_sectors = Column(String(255), nullable=True)            # 逗号分隔受影响板块
+    importance = Column(Integer, default=4)                          # 1-5
+    source = Column(String(50), default="财联社重磅")
+    url = Column(String(500), nullable=True)
+    published_at = Column(DateTime, default=bj_now, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    is_pinned = Column(Boolean, default=False)
+    is_manual = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=bj_now)
+
+
+class EconomicCalendarEvent(Base):
+
+    __tablename__ = "economic_calendar_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_key = Column(String(160), unique=True, index=True, nullable=False)
+    event_date = Column(String(20), nullable=False, index=True)      # YYYY-MM-DD
+    event_time = Column(String(10), default="00:00")                 # HH:MM
+    country = Column(String(30), default="中国", index=True)
+    event_type = Column(String(20), default="DATA")                  # DATA | EVENT | HOLIDAY
+    title = Column(String(300), nullable=False)
+    importance = Column(Integer, default=3)                          # 1-5
+    previous_val = Column(String(50), nullable=True)
+    consensus_val = Column(String(50), nullable=True)
+    actual_val = Column(String(50), nullable=True)
+    surprise_tag = Column(String(30), default="待公布")              # 待公布 | 超预期 | 低于预期 | 符合预期 | 已发布
+    impact_note = Column(String(255), nullable=True)
+    source = Column(String(50), default="财联社日历")
+    updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
 def init_db():
 
     Base.metadata.create_all(bind=engine)

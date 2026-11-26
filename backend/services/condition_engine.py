@@ -13,34 +13,97 @@ class ConditionEngine:
     """Quantitative Condition & Risk-Control Engine for Held and Monitored Stocks"""
 
     @classmethod
+    def _extract_macro_risk_brief(cls, macro_context: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Extract concise macro & cross-market risk parameters for intraday buy recheck."""
+        ctx = macro_context or {}
+        macro_regime = ctx.get("macro_regime") or {}
+        global_markets = ctx.get("global_markets") or {}
+        indices = ctx.get("indices") or []
+
+        regime = macro_regime.get("regime", "NEUTRAL")
+        score = int(macro_regime.get("score", 50))
+        label = macro_regime.get("label", "宏观中性")
+        event_warning = macro_regime.get("event_window_warning")
+        policy_bias = macro_regime.get("policy_bias", "中性")
+
+        # Check A-share Shanghai / ChiNext intraday crash
+        sh_pct = 0.0
+        cyb_pct = 0.0
+        for idx in indices:
+            if idx.get("symbol") == "sh000001" or idx.get("name") == "上证指数":
+                sh_pct = float(idx.get("pct_num", 0.0))
+            elif idx.get("symbol") == "sz399006" or idx.get("name") == "创业板指":
+                cyb_pct = float(idx.get("pct_num", 0.0))
+
+        # Check key global cues
+        g_summary = (global_markets.get("sentiment") or {}).get("summary", "")
+        is_a_share_panic = (sh_pct <= -1.6) or (cyb_pct <= -2.8)
+        is_macro_risk_off = (regime == "RISK_OFF") or (score <= 38)
+
+        brief_line = (
+            f"综合宏观状态：【{label} | {score}/100 | 政策偏向:{policy_bias}】；"
+            f"A股大盘(上证 {sh_pct:+.2f}% / 创业板 {cyb_pct:+.2f}%)；"
+            f"{g_summary or '外盘平稳'}"
+        )
+        if event_warning:
+            brief_line += f"；⚠️重磅日程预警：{event_warning}"
+
+        return {
+            "regime": regime,
+            "score": score,
+            "label": label,
+            "sh_pct": sh_pct,
+            "cyb_pct": cyb_pct,
+            "is_a_share_panic": is_a_share_panic,
+            "is_macro_risk_off": is_macro_risk_off,
+            "event_warning": event_warning,
+            "brief_line": brief_line,
+        }
+
+    @classmethod
     async def recheck_buy_with_ai(
         cls,
         cond: PositionCondition,
         current_price: float,
         quote: Dict[str, Any],
         indicators: Dict[str, Any],
-        db: Session
+        db: Session,
+        macro_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Two-stage AI second recheck for buy alerts.
+        Two-stage AI second recheck for buy alerts with Phase 3 Macro & Cross-Market Risk Gate.
         Analyzes real-time intraday indicators, volume ratio, moving average structure,
-        and market behavior to distinguish healthy pullbacks (CONFIRMED_BUY) from
-        dangerous breakdowns/falling knives (AVERTED).
+        A-share index mood, global overnight sentiment & imminent macro event windows
+        to distinguish healthy pullbacks (CONFIRMED_BUY) from falling knives (AVERTED).
         """
-        pct_chg = quote.get("change_percent", 0.0)
-        volume_ratio = quote.get("volume_ratio", 1.0) or 1.0
-        turnover_rate = quote.get("turnover_rate", 0.0) or 0.0
-        open_p = quote.get("open_price", current_price)
-        high_p = quote.get("high_price", current_price)
-        low_p = quote.get("low_price", current_price)
+        pct_chg = float(quote.get("pct_chg_num") if quote.get("pct_chg_num") is not None else quote.get("change_percent", 0.0))
+        volume_ratio = float(indicators.get("vol_ratio") or quote.get("volume_ratio") or 1.0)
+        raw_turnover = indicators.get("turnover", quote.get("turnover_rate", 0.0))
+        if isinstance(raw_turnover, str):
+            try:
+                turnover_rate = float(raw_turnover.replace("%", "").strip() or 0.0)
+            except Exception:
+                turnover_rate = 0.0
+        else:
+            turnover_rate = float(raw_turnover or 0.0)
+        open_p = float(indicators.get("open") or quote.get("open_price") or current_price)
+        high_p = float(indicators.get("high") or quote.get("high_price") or current_price)
+        low_p = float(indicators.get("low") or quote.get("low_price") or current_price)
 
-        ma5 = indicators.get("ma5", 0.0)
-        ma10 = indicators.get("ma10", 0.0)
-        ma20 = indicators.get("ma20", 0.0)
-        ma60 = indicators.get("ma60", 0.0)
-        k_val = indicators.get("kdj_k") or indicators.get("k", 50)
+        ma5 = float(indicators.get("ma5") or 0.0)
+        ma10 = float(indicators.get("ma10") or 0.0)
+        ma20 = float(indicators.get("ma20") or 0.0)
+        ma60 = float(indicators.get("ma60") or 0.0)
+        k_val = float(indicators.get("kdj_k") or indicators.get("k") or 50.0)
 
-        # 1. High-precision quantitative risk interception criteria (Avoid falling knife)
+        if macro_context is None:
+            try:
+                macro_context = MarketDataService.get_market_macro_context()
+            except Exception:
+                macro_context = {}
+        macro_risk = cls._extract_macro_risk_brief(macro_context)
+
+        # 1. High-precision quantitative & macro risk interception criteria (Avoid falling knife)
         is_hard_risk = False
         risk_reasons = []
 
@@ -62,11 +125,23 @@ class ConditionEngine:
                 is_hard_risk = True
                 risk_reasons.append("分时呈现光脚大阴线单边下行，盘口缺乏多头承接盘")
 
+        # D. Phase 3 Macro / Systemic Risk Resonance Interception
+        if macro_risk["is_macro_risk_off"] and (pct_chg <= -2.5 or (ma20 > 0 and current_price < ma20 * 0.99)):
+            is_hard_risk = True
+            risk_reasons.append(
+                f"全球外盘与综合宏观处于防御避险状态({macro_risk['label']}，{macro_risk['score']}分)，且个股同步弱势下探({pct_chg:+.2f}%)，存在系统性杀跌共振风险"
+            )
+        elif macro_risk["is_a_share_panic"] and pct_chg <= -3.0:
+            is_hard_risk = True
+            risk_reasons.append(
+                f"A股大盘触发系统性普跌恐慌(上证{macro_risk['sh_pct']:+.2f}% / 创业板{macro_risk['cyb_pct']:+.2f}%)，个股同步下挫，暂停左侧抄底"
+            )
+
         if is_hard_risk:
             combined_reason = "；".join(risk_reasons)
             return {
                 "action": "AVERTED",
-                "reason": f"AI检测到高危盘面走势：{combined_reason}。此时虽触及价格区间，但买入形态破位，AI智能拦截本次买入提醒，坚决回避接飞刀！"
+                "reason": f"AI检测到高危盘面/宏观共振风险：{combined_reason}。此时虽触及价格区间，但风控防线已触发，AI智能拦截本次买入提醒，坚决回避接飞刀！"
             }
 
         # 2. Healthy pullback confirmation
@@ -80,34 +155,45 @@ class ConditionEngine:
         if k_val and k_val < 45:
             confirm_points.append(f"短期指标KDJ进入低位蓄势区(K: {k_val:.1f})，下行空间有限")
 
+        caution_suffix = ""
+        if macro_risk["is_macro_risk_off"]:
+            caution_suffix = f" ⚠️宏观提示：当前外部风偏偏弱({macro_risk['score']}分)，建议原计划仓位减半试探并严守止损。"
+        elif macro_risk["event_warning"]:
+            caution_suffix = " ⚠️日程提示：未来48h存在重磅中美宏观数据/事件窗口，建议分批轻仓建仓防范预期差波动。"
+
         # 3. Optional LLM recheck if available
         active_llm = db.query(LLMConfig).filter(LLMConfig.is_active == True).first()
         if active_llm and active_llm.api_key:
             try:
                 import httpx
-                prompt = f"""作为资深A股专业操盘手与风控专家，请对以下触及设定买点的个股进行实时盘面二次复核：
+                from services.llm_engine import MultiLLMEngine
+                base_root = (active_llm.base_url or MultiLLMEngine.DEFAULT_BASE_URLS.get(active_llm.provider_name, "https://api.deepseek.com")).rstrip("/")
+                model_id = active_llm.selected_model or MultiLLMEngine.DEFAULT_MODELS.get(active_llm.provider_name, "deepseek-chat")
+
+                prompt = f"""作为资深A股专业操盘手与宏观风控专家，请结合【个股盘口形态】与【大盘/外盘/宏观政策环境】对以下触及设定买点的个股进行实时二次复核：
 标的：{cond.name} ({cond.symbol})
 目标买入触发价：¥{cond.target_value}，当前市价：¥{current_price:.2f} (今日涨跌幅：{pct_chg:+.2f}%)
 盘口特征：量比 {volume_ratio:.2f}，换手率 {turnover_rate:.2f}%，开盘 ¥{open_p:.2f}，最高 ¥{high_p:.2f}，最低 ¥{low_p:.2f}
 均线形态：MA5=¥{ma5:.2f}, MA10=¥{ma10:.2f}, MA20=¥{ma20:.2f}, MA60=¥{ma60:.2f}
 原策略逻辑：{cond.strategy_note or '量化精选策略'}
+全球与A股宏观风偏：{macro_risk['brief_line']}
 
-请判断：此时属于“缩量企稳良性回踩（确认可买入）”还是“放量恶化破位/接飞刀（拦截回避买入）”？
+请综合判断：此时属于“缩量企稳良性回踩（确认可买入）”还是“放量恶化破位或受外盘/宏观系统性拖累的接飞刀（拦截回避买入）”？
 请严格按以下JSON格式返回，不要有任何多余文字：
-{{"action": "CONFIRMED_BUY" 或 "AVERTED", "reason": "60字以内的专业研判总结，说明是否能建仓及理由"}}"""
+{{"action": "CONFIRMED_BUY" 或 "AVERTED", "reason": "80字以内的专业研判总结，说明技术面与宏观/外盘匹配度及仓位建议"}}"""
 
-                base_url = active_llm.base_url.rstrip("/") + "/chat/completions"
+                base_url = base_root + "/chat/completions"
                 headers = {
                     "Authorization": f"Bearer {active_llm.api_key}",
                     "Content-Type": "application/json"
                 }
                 payload = {
-                    "model": active_llm.model_name,
+                    "model": model_id,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.2,
-                    "max_tokens": 200
+                    "max_tokens": 220
                 }
-                timeout = httpx.Timeout(4.0, connect=2.0)
+                timeout = httpx.Timeout(4.5, connect=2.0)
                 with httpx.Client(timeout=timeout) as client:
                     resp = client.post(base_url, headers=headers, json=payload)
                     if resp.status_code == 200:
@@ -119,6 +205,8 @@ class ConditionEngine:
                         if m:
                             parsed = json.loads(m.group(0))
                             if parsed.get("action") in ("CONFIRMED_BUY", "AVERTED"):
+                                if parsed["action"] == "CONFIRMED_BUY" and caution_suffix and "减半" not in parsed.get("reason", ""):
+                                    parsed["reason"] = parsed.get("reason", "") + caution_suffix
                                 return parsed
             except Exception as e:
                 logger.warning(f"Fast LLM buy recheck fallback to quant engine: {e}")
@@ -128,12 +216,12 @@ class ConditionEngine:
             detail = "；".join(confirm_points)
             return {
                 "action": "CONFIRMED_BUY",
-                "reason": f"经AI盘面实时研判：{detail}。该回踩属于健康吸筹区间，支撑有效，确认可分批建仓买入！"
+                "reason": f"经AI盘面与宏观实时研判：{detail}（宏观风偏 {macro_risk['score']}/100）。该回踩属于健康吸筹区间，支撑有效，确认可分批建仓买入！{caution_suffix}"
             }
         else:
             return {
                 "action": "CONFIRMED_BUY",
-                "reason": f"当前价 ¥{current_price:.2f} 触及设定买点，整体形态平稳，量能受控，建议按原计划执行挂单建仓。"
+                "reason": f"当前价 ¥{current_price:.2f} 触及设定买点，整体形态平稳，量能受控（宏观风偏 {macro_risk['score']}/100），建议按原计划执行挂单建仓。{caution_suffix}"
             }
 
     @classmethod
@@ -168,6 +256,13 @@ class ConditionEngine:
 
         triggered_alerts: List[AlertNotification] = []
         push_cfg = db.query(PushConfig).first()
+
+        # Fetch cached macro context once per batch if any condition requires AI buy recheck
+        has_buy_recheck = any(
+            c.require_ai_recheck and c.condition_type.upper() in ("BUY_PRICE_REACHED", "TARGET_BUY_PRICE")
+            for c in active_conditions
+        )
+        macro_context = MarketDataService.get_market_macro_context() if has_buy_recheck else None
 
         for cond in active_conditions:
             quote = batch_quotes.get(cond.symbol, {})
@@ -233,8 +328,10 @@ class ConditionEngine:
                 if target_val > 0 and current_price <= target_val:
                     # Stage 1 triggered: reached buy price zone
                     if cond.require_ai_recheck:
-                        # Stage 2: AI real-time intraday recheck
-                        ai_eval = await cls.recheck_buy_with_ai(cond, current_price, quote, indicators, db)
+                        # Stage 2: AI real-time intraday + macro cross-market recheck
+                        ai_eval = await cls.recheck_buy_with_ai(
+                            cond, current_price, quote, indicators, db, macro_context=macro_context
+                        )
                         action = ai_eval.get("action", "CONFIRMED_BUY")
                         ai_reason = ai_eval.get("reason", "")
 

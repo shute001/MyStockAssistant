@@ -48,6 +48,8 @@ class MarketDataService:
 
     _eastmoney_fail_count: int = 0
     _eastmoney_disabled_until: float = 0.0
+    _global_macro_cache: Dict[str, Any] = {"data": None, "cached_at": 0.0}
+    _GLOBAL_MACRO_CACHE_TTL: float = 180.0  # 3 minutes cache for global markets
 
     _STOCK_NAME_CACHE: Dict[str, str] = {
         "600519": "贵州茅台",
@@ -1416,37 +1418,415 @@ class MarketDataService:
         return res_df
 
     @classmethod
-    def get_market_macro_context(cls) -> Dict[str, Any]:
+    def _safe_float(cls, val: Any, default: Optional[float] = None) -> Optional[float]:
+        try:
+            if val is None or val == "" or val == "-":
+                return default
+            return float(val)
+        except Exception:
+            return default
+
+    @classmethod
+    def _compute_global_sentiment(
+        cls,
+        us_indices: List[Dict[str, Any]],
+        china_proxy: List[Dict[str, Any]],
+        fx_rates: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Compute quantitative global risk-on/risk-off sentiment score & Chinese summary."""
+        by_key: Dict[str, Dict[str, Any]] = {}
+        for item in us_indices + china_proxy + fx_rates:
+            by_key[item["key"]] = item
+
+        if not by_key:
+            return {
+                "regime": "UNKNOWN",
+                "label": "外盘数据暂不可用",
+                "score": 50,
+                "summary": "暂未获取到隔夜外盘、汇率及美债实时数据，当前分析以 A 股盘面与个股技术面为主。"
+            }
+
+        score = 50.0
+        # Weight China proxies highest for A-share spillover
+        for key, weight in [
+            ("HXC", 6.0),
+            ("A50", 6.0),
+            ("HSTECH", 4.5),
+            ("HSI", 3.5),
+            ("IXIC", 4.0),
+            ("SPX", 3.5),
+            ("SOX", 2.5),
+            ("DJI", 1.5),
+        ]:
+            item = by_key.get(key)
+            if item is not None:
+                pct = max(-4.0, min(4.0, float(item.get("pct_num", 0.0))))
+                score += pct * weight
+
+        # FX & US10Y headwind/tailwind adjustments (USDCNH down = RMB stronger = bullish A-shares)
+        cnh = by_key.get("USDCNH")
+        if cnh is not None:
+            cnh_pct = max(-1.5, min(1.5, float(cnh.get("pct_num", 0.0))))
+            score -= cnh_pct * 8.0
+
+        us10y = by_key.get("US10Y")
+        if us10y is not None:
+            y_pct = max(-4.0, min(4.0, float(us10y.get("pct_num", 0.0))))
+            score -= y_pct * 2.0
+
+        final_score = int(round(max(0.0, min(100.0, score))))
+
+        if final_score >= 62:
+            regime = "RISK_ON"
+            label = "外盘偏暖 · 风险偏好积极"
+        elif final_score <= 38:
+            regime = "RISK_OFF"
+            label = "外盘承压 · 防御避险为主"
+        else:
+            regime = "NEUTRAL"
+            label = "外盘震荡分化 · 结构博弈"
+
+        parts = []
+        spx = by_key.get("SPX")
+        ixic = by_key.get("IXIC")
+        sox = by_key.get("SOX")
+        if spx or ixic:
+            us_bits = []
+            if spx:
+                us_bits.append(f"标普500({spx['pct_chg']})")
+            if ixic:
+                us_bits.append(f"纳指({ixic['pct_chg']})")
+            if sox:
+                us_bits.append(f"费城半导体({sox['pct_chg']})")
+            parts.append("美股" + "、".join(us_bits))
+
+        hxc = by_key.get("HXC")
+        a50 = by_key.get("A50")
+        hstech = by_key.get("HSTECH")
+        china_bits = []
+        if hxc:
+            china_bits.append(f"中概金龙({hxc['pct_chg']})")
+        if a50:
+            china_bits.append(f"富时A50({a50['pct_chg']})")
+        if hstech:
+            china_bits.append(f"恒生科技({hstech['pct_chg']})")
+        if china_bits:
+            parts.append("中国资产风向" + "、".join(china_bits))
+
+        macro_bits = []
+        if cnh:
+            cnh_dir = "偏强(升值)" if cnh["pct_num"] < -0.05 else ("承压(贬值)" if cnh["pct_num"] > 0.05 else "平稳")
+            macro_bits.append(f"离岸人民币{cnh['price']:.4f}{cnh_dir}")
+        if us10y:
+            macro_bits.append(f"10年美债收益率{us10y['price']:.3f}%({us10y['pct_chg']})")
+        gold = by_key.get("GOLD")
+        if gold:
+            macro_bits.append(f"黄金({gold['pct_chg']})")
+        if macro_bits:
+            parts.append("宏观指标" + "、".join(macro_bits))
+
+        summary = "；".join(parts) + f"。综合外盘情绪评分 {final_score}/100（{label}）。"
+        return {
+            "regime": regime,
+            "label": label,
+            "score": final_score,
+            "summary": summary
+        }
+
+    @classmethod
+    def get_global_macro_context(cls, force_refresh: bool = False) -> Dict[str, Any]:
         """
-        Fetch real-time A-Share Market Macro Overview:
-        1. Major Indices (上证指数, 深证成指, 创业板指, 科创50)
+        Fetch real-time global cross-market context with dual-source resilience (EastMoney + Sina Finance):
+        - US Indices & Tech: SPX, IXIC, DJI, SOX (Philadelphia Semiconductor)
+        - China Asset Proxies: HXC (Golden Dragon), FTSE A50 Futures, HSI, HSTECH
+        - FX, Rates & Commodities: USD/CNH, DXY, US10Y Yield, COMEX Gold, Crude Oil
+        """
+        now_ts = time.time()
+        cached = cls._global_macro_cache.get("data")
+        if not force_refresh and cached and (now_ts - cls._global_macro_cache.get("cached_at", 0.0) < cls._GLOBAL_MACRO_CACHE_TTL):
+            return cached
+
+        raw_quotes: Dict[str, Dict[str, Any]] = {}
+        sources_used: List[str] = []
+
+        def fetch_eastmoney() -> Dict[str, Dict[str, Any]]:
+            parsed: Dict[str, Dict[str, Any]] = {}
+            secids = [
+                "100.SPX", "100.NDX", "100.DJIA",
+                "100.HSI", "124.HSTECH", "104.CN00Y",
+                "133.USDCNH", "100.UDI", "171.US10Y",
+                "101.GC00Y", "102.CL00Y"
+            ]
+            em_key_map = {
+                "SPX": "SPX",
+                "NDX": "IXIC",      # EastMoney 100.NDX tracks Nasdaq Composite
+                "DJIA": "DJI",
+                "HSI": "HSI",
+                "HSTECH": "HSTECH",
+                "CN00Y": "A50",
+                "USDCNH": "USDCNH",
+                "UDI": "DXY",
+                "US10Y": "US10Y",
+                "GC00Y": "GOLD",
+                "CL00Y": "OIL",
+            }
+            url = (
+                "https://push2.eastmoney.com/api/qt/ulist.np/get"
+                "?fltt=2&fields=f12,f13,f14,f2,f3,f4,f18&secids=" + ",".join(secids)
+            )
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            data = json.loads(urllib.request.urlopen(req, timeout=3.5).read().decode("utf-8", errors="ignore"))
+            diff = (data.get("data") or {}).get("diff") or []
+            for d in diff:
+                code = str(d.get("f12", ""))
+                k = em_key_map.get(code)
+                if not k:
+                    continue
+                price = cls._safe_float(d.get("f2"))
+                pct = cls._safe_float(d.get("f3"))
+                chg = cls._safe_float(d.get("f4"), 0.0)
+                if price is None or price <= 0:
+                    continue
+                if pct is None:
+                    prev_close = cls._safe_float(d.get("f18"))
+                    pct = ((price - prev_close) / prev_close * 100.0) if (prev_close and prev_close > 0) else 0.0
+                parsed[k] = {
+                    "price": price,
+                    "pct_num": round(pct, 2),
+                    "change": round(chg or 0.0, 4),
+                    "source": "EastMoney"
+                }
+            return parsed
+
+        def fetch_sina() -> Dict[str, Dict[str, Any]]:
+            parsed: Dict[str, Dict[str, Any]] = {}
+            sina_codes = [
+                "gb_$inx", "gb_ixic", "gb_dji", "gb_sox", "gb_$hxc",
+                "rt_hkHSI", "rt_hkHSTECH",
+                "fx_susdcnh", "DINIW",
+                "hf_CHA50CFD", "hf_GC", "hf_CL"
+            ]
+            url = "https://hq.sinajs.cn/list=" + ",".join(sina_codes)
+            headers = {
+                "User-Agent": "Mozilla/5.0",
+                "Referer": "https://finance.sina.com.cn/"
+            }
+            text_body = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3.5).read().decode("gbk", errors="ignore")
+            for line in text_body.strip().split("\n"):
+                if '="' not in line:
+                    continue
+                left, rest = line.split('="', 1)
+                var_name = left.replace("var hq_str_", "").strip()
+                payload = rest.rsplit('"', 1)[0]
+                if not payload:
+                    continue
+                parts = payload.split(",")
+
+                # US indices (gb_*)
+                if var_name in ("gb_$inx", "gb_ixic", "gb_dji", "gb_sox", "gb_$hxc") and len(parts) > 4:
+                    k_map = {"gb_$inx": "SPX", "gb_ixic": "IXIC", "gb_dji": "DJI", "gb_sox": "SOX", "gb_$hxc": "HXC"}
+                    price = cls._safe_float(parts[1])
+                    pct = cls._safe_float(parts[2])
+                    chg = cls._safe_float(parts[4], 0.0)
+                    if price and price > 0 and pct is not None:
+                        parsed[k_map[var_name]] = {"price": price, "pct_num": round(pct, 2), "change": round(chg or 0.0, 4), "source": "Sina Finance"}
+                # HK indices (rt_hk*)
+                elif var_name in ("rt_hkHSI", "rt_hkHSTECH") and len(parts) > 8:
+                    k_map = {"rt_hkHSI": "HSI", "rt_hkHSTECH": "HSTECH"}
+                    price = cls._safe_float(parts[6])
+                    pct = cls._safe_float(parts[8])
+                    chg = cls._safe_float(parts[7], 0.0)
+                    if price and price > 0 and pct is not None:
+                        parsed[k_map[var_name]] = {"price": price, "pct_num": round(pct, 2), "change": round(chg or 0.0, 4), "source": "Sina Finance"}
+                # FX & Dollar Index
+                elif var_name in ("fx_susdcnh", "DINIW") and len(parts) > 3:
+                    k = "USDCNH" if var_name == "fx_susdcnh" else "DXY"
+                    price = cls._safe_float(parts[1])
+                    prev_close = cls._safe_float(parts[3])
+                    if price and price > 0 and prev_close and prev_close > 0:
+                        pct = (price - prev_close) / prev_close * 100.0
+                        parsed[k] = {"price": price, "pct_num": round(pct, 2), "change": round(price - prev_close, 4), "source": "Sina Finance"}
+                # Overseas futures (hf_*)
+                elif var_name in ("hf_CHA50CFD", "hf_GC", "hf_CL") and len(parts) > 7:
+                    k_map = {"hf_CHA50CFD": "A50", "hf_GC": "GOLD", "hf_CL": "OIL"}
+                    price = cls._safe_float(parts[0])
+                    prev_close = cls._safe_float(parts[7])
+                    if price and price > 0 and prev_close and prev_close > 0:
+                        pct = (price - prev_close) / prev_close * 100.0
+                        parsed[k_map[var_name]] = {"price": price, "pct_num": round(pct, 2), "change": round(price - prev_close, 4), "source": "Sina Finance"}
+            return parsed
+
+        em_data: Dict[str, Dict[str, Any]] = {}
+        sina_data: Dict[str, Dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            f_em = executor.submit(fetch_eastmoney)
+            f_sina = executor.submit(fetch_sina)
+            try:
+                em_data = f_em.result(timeout=4.5)
+                if em_data:
+                    sources_used.append("EastMoney")
+            except Exception as e:
+                logger.warning(f"Global macro EastMoney fetch failed: {e}")
+            try:
+                sina_data = f_sina.result(timeout=4.5)
+                if sina_data:
+                    sources_used.append("Sina Finance")
+            except Exception as e:
+                logger.warning(f"Global macro Sina fetch failed: {e}")
+
+        # Merge: EastMoney primary where available, Sina supplements SOX/HXC and provides full fallback
+        raw_quotes.update(sina_data)
+        raw_quotes.update(em_data)
+
+        schema = {
+            "us_indices": [
+                ("SPX", "标普500", "", 2, "全球风险资产核心风向标"),
+                ("IXIC", "纳斯达克", "", 2, "映射A股科技与成长板块情绪"),
+                ("DJI", "道琼斯", "", 2, "反映美股传统蓝筹与顺周期风格"),
+                ("SOX", "费城半导体", "", 2, "直接映射A股芯片、半导体与AI算力"),
+            ],
+            "china_proxy": [
+                ("HXC", "中概金龙", "", 2, "外资对中国资产的核心隔夜情绪锚"),
+                ("A50", "富时A50期指", "", 1, "最直接预告A股次日开盘跳空方向"),
+                ("HSI", "恒生指数", "", 2, "港股大盘与南向/外资共振风向"),
+                ("HSTECH", "恒生科技", "", 2, "直接联动A股互联网与科技成长股"),
+            ],
+            "fx_rates_commodities": [
+                ("USDCNH", "离岸人民币", "", 4, "数值走低=人民币升值，通常利好外资回流A股"),
+                ("DXY", "美元指数", "", 2, "美元走强压制新兴市场，走弱利好A股与商品"),
+                ("US10Y", "10年美债收益率", "%", 3, "全球估值锚：上行压制成长股估值，下行利好科技与降息交易"),
+                ("GOLD", "COMEX黄金", "", 1, "反映避险情绪与美联储降息预期，映射A股黄金板块"),
+                ("OIL", "国际原油", "", 2, "通胀预期风向标，影响油气、化工与航空板块"),
+            ],
+        }
+
+        grouped: Dict[str, List[Dict[str, Any]]] = {
+            "us_indices": [],
+            "china_proxy": [],
+            "fx_rates_commodities": [],
+        }
+
+        total_expected = sum(len(v) for v in schema.values())
+        total_fetched = 0
+
+        for group_name, defs in schema.items():
+            for key, label, unit, decimals, hint in defs:
+                q = raw_quotes.get(key)
+                if not q:
+                    continue
+                total_fetched += 1
+                price_val = round(float(q["price"]), decimals)
+                pct_val = float(q["pct_num"])
+                item: Dict[str, Any] = {
+                    "key": key,
+                    "name": label,
+                    "price": price_val,
+                    "price_text": f"{price_val:.{decimals}f}{unit}",
+                    "pct_chg": f"{pct_val:+.2f}%",
+                    "pct_num": pct_val,
+                    "unit": unit,
+                    "impact_hint": hint,
+                    "source": q.get("source", "Live"),
+                }
+                if key == "US10Y":
+                    bp_val = round(float(q.get("change", 0.0)) * 100.0, 1)
+                    item["change_bp"] = bp_val
+                    item["change_bp_text"] = f"{bp_val:+.1f}bp"
+                grouped[group_name].append(item)
+
+        if total_fetched == 0:
+            status = "unavailable"
+        elif total_fetched < total_expected - 3:
+            status = "partial"
+        else:
+            status = "live"
+
+        sentiment = cls._compute_global_sentiment(
+            grouped["us_indices"],
+            grouped["china_proxy"],
+            grouped["fx_rates_commodities"],
+        )
+
+        result = {
+            **grouped,
+            "sentiment": sentiment,
+            "updated_at": cls._now_text(),
+            "status": status,
+            "sources": sources_used,
+        }
+
+        if total_fetched > 0:
+            cls._global_macro_cache = {"data": result, "cached_at": now_ts}
+        elif cached:
+            # Return last known good snapshot marked as stale if completely offline now
+            stale = dict(cached)
+            stale["status"] = "stale"
+            return stale
+
+        return result
+
+    @classmethod
+    def get_market_macro_context(cls, force_refresh: bool = False) -> Dict[str, Any]:
+        """
+        Fetch real-time A-Share & Global Market Macro Overview concurrently:
+        1. Major A-Share Indices (上证指数, 深证成指, 创业板指, 科创50)
         2. Top Gaining Sectors (热门领涨板块排行)
-        3. Real-time Financial & Market News Headlines (大盘与板块热点资讯)
+        3. Real-time Financial & Market News Headlines (财联社 7x24H 电报)
+        4. Global Cross-Market Context (美股、中概/A50/港股、汇率/美债/黄金原油)
         """
-        context = {
+        context: Dict[str, Any] = {
             "indices": [],
             "hot_sectors": [],
             "latest_news": [],
+            "latest_news_detail": [],
+            "global_markets": {
+                "us_indices": [],
+                "china_proxy": [],
+                "fx_rates_commodities": [],
+                "sentiment": {
+                    "regime": "UNKNOWN",
+                    "label": "外盘数据暂不可用",
+                    "score": 50,
+                    "summary": ""
+                },
+                "updated_at": cls._now_text(),
+                "status": "unavailable",
+                "sources": []
+            },
+            "policy_events": [],
+            "economic_calendar": [],
+            "upcoming_alerts": [],
+            "macro_regime": {
+                "regime": "NEUTRAL",
+                "label": "宏观震荡分化 · 结构轮动",
+                "score": 50,
+                "global_score": 50,
+                "policy_bias": "中性",
+                "policy_counts": {"bullish": 0, "bearish": 0, "total": 0},
+                "event_window_warning": None,
+                "upcoming_alert_count": 0,
+                "position_guidance": "外盘与政策信号交织分化，建议总仓位控制在 45%~60%，去弱留强、低吸不追高。"
+            },
             "meta": {
                 "updated_at": cls._now_text(),
                 "status": "live",
                 "fallback_sections": []
             }
         }
-        
-        # 1. Major Indices Quotes (Shanghai, Shenzhen, ChiNext, STAR50)
-        try:
-            url_indices = "http://qt.gtimg.cn/q=s_sh000001,s_sz399001,s_sz399006,s_sh688008"
+
+        def fetch_a_indices() -> List[Dict[str, Any]]:
+            items: List[Dict[str, Any]] = []
+            url_indices = "http://qt.gtimg.cn/q=s_sh000001,s_sz399001,s_sz399006,s_sh000688"
             req = urllib.request.Request(url_indices, headers={'User-Agent': 'Mozilla/5.0'})
             res = urllib.request.urlopen(req, timeout=3).read().decode('gbk', errors='ignore')
-            
+
             name_map = {
                 "s_sh000001": "上证指数",
                 "s_sz399001": "深证成指",
                 "s_sz399006": "创业板指",
-                "s_sh688008": "科创50"
+                "s_sh000688": "科创50"
             }
-            
+
             for line in res.strip().split(';'):
                 if '~' in line:
                     parts = line.split('~')
@@ -1455,27 +1835,17 @@ class MarketDataService:
                         name = name_map.get(raw_code, parts[1].strip())
                         price = float(parts[3])
                         pct = float(parts[5])
-                        context["indices"].append({
+                        items.append({
                             "name": name,
                             "symbol": raw_code.replace('s_', ''),
                             "price": price,
                             "pct_chg": f"{pct:+.2f}%",
                             "pct_num": pct
                         })
-        except Exception as e:
-            logger.warning(f"Error fetching major indices: {e}")
+            return items
 
-        if not context["indices"]:
-            context["meta"]["fallback_sections"].append("指数")
-            context["indices"] = [
-                {"name": "上证指数", "symbol": "sh000001", "price": 3050.0, "pct_chg": "+0.15%", "pct_num": 0.15},
-                {"name": "深证成指", "symbol": "sz399001", "price": 9500.0, "pct_chg": "+0.32%", "pct_num": 0.32},
-                {"name": "创业板指", "symbol": "sz399006", "price": 1850.0, "pct_chg": "+0.45%", "pct_num": 0.45},
-                {"name": "科创50", "symbol": "sh688008", "price": 820.0, "pct_chg": "-0.10%", "pct_num": -0.10}
-            ]
-
-        # 2. Industry Sector Heat / Top Gaining Sectors
-        try:
+        def fetch_hot_sectors() -> List[Dict[str, Any]]:
+            items: List[Dict[str, Any]] = []
             url_sec = "http://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=6&po=1&np=1&fields=f12,f14,f3,f62&fid=f3&fs=m:90+t:2+f:!50"
             req = urllib.request.Request(url_sec, headers={'User-Agent': 'Mozilla/5.0'})
             res_raw = urllib.request.urlopen(req, timeout=3).read().decode('utf-8', errors='ignore')
@@ -1485,13 +1855,88 @@ class MarketDataService:
                 sec_name = d.get("f14")
                 pct_val = d.get("f3", 0) / 100.0 if isinstance(d.get("f3"), (int, float)) else 0.0
                 if sec_name and pct_val > -100:
-                    context["hot_sectors"].append({
+                    items.append({
                         "name": sec_name,
                         "pct_chg": f"{pct_val:+.2f}%",
                         "pct_num": pct_val
                     })
+            return items
+
+        def fetch_cls_news() -> List[Dict[str, Any]]:
+            from services.news_service import NewsService
+            return NewsService.get_cls_telegraph_news(limit=15, force_refresh=force_refresh)
+
+        def fetch_macro_intel() -> Dict[str, Any]:
+            from services.macro_intelligence import MacroIntelligenceService
+            return MacroIntelligenceService.get_macro_intelligence_snapshot(
+                global_sentiment=None,
+                force_refresh=force_refresh
+            )
+
+        # Fetch all 5 macro pillars concurrently to minimize end-to-end latency
+        intel_snapshot: Dict[str, Any] = {}
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            f_indices = executor.submit(fetch_a_indices)
+            f_sectors = executor.submit(fetch_hot_sectors)
+            f_news = executor.submit(fetch_cls_news)
+            f_global = executor.submit(cls.get_global_macro_context, force_refresh)
+            f_intel = executor.submit(fetch_macro_intel)
+
+            try:
+                context["indices"] = f_indices.result(timeout=4)
+            except Exception as e:
+                logger.warning(f"Error fetching major indices: {e}")
+
+            try:
+                context["hot_sectors"] = f_sectors.result(timeout=4)
+            except Exception as e:
+                logger.warning(f"Error fetching hot sectors: {e}")
+
+            try:
+                cls_news = f_news.result(timeout=5)
+                for item in cls_news:
+                    context["latest_news_detail"].append(item)
+                    imp_badge = " [🔥重点]" if item.get("is_important") else ""
+                    formatted_str = f"[{item.get('time', '')} 财联社{imp_badge}] {item.get('title', '')}"
+                    context["latest_news"].append(formatted_str)
+            except Exception as e:
+                logger.warning(f"Error fetching telegraph news from NewsService: {e}")
+
+            try:
+                context["global_markets"] = f_global.result(timeout=5.5)
+            except Exception as e:
+                logger.warning(f"Error fetching global macro context: {e}")
+
+            try:
+                intel_snapshot = f_intel.result(timeout=6.0)
+            except Exception as e:
+                logger.warning(f"Error fetching macro intelligence snapshot: {e}")
+
+        # Merge Phase 2 persistent policy memory, economic calendar & unified composite macro regime
+        try:
+            from services.macro_intelligence import MacroIntelligenceService
+            policies = intel_snapshot.get("policy_events") or []
+            cal_items = intel_snapshot.get("economic_calendar") or []
+            alerts_48h = intel_snapshot.get("upcoming_alerts") or []
+            context["policy_events"] = policies
+            context["economic_calendar"] = cal_items
+            context["upcoming_alerts"] = alerts_48h
+            context["macro_regime"] = MacroIntelligenceService.compute_composite_macro_regime(
+                context["global_markets"].get("sentiment"),
+                policies,
+                alerts_48h,
+            )
         except Exception as e:
-            logger.warning(f"Error fetching hot sectors: {e}")
+            logger.warning(f"Error computing composite macro regime: {e}")
+
+        if not context["indices"]:
+            context["meta"]["fallback_sections"].append("指数")
+            context["indices"] = [
+                {"name": "上证指数", "symbol": "sh000001", "price": 3050.0, "pct_chg": "+0.15%", "pct_num": 0.15},
+                {"name": "深证成指", "symbol": "sz399001", "price": 9500.0, "pct_chg": "+0.32%", "pct_num": 0.32},
+                {"name": "创业板指", "symbol": "sz399006", "price": 1850.0, "pct_chg": "+0.45%", "pct_num": 0.45},
+                {"name": "科创50", "symbol": "sh000688", "price": 820.0, "pct_chg": "-0.10%", "pct_num": -0.10}
+            ]
 
         if not context["hot_sectors"]:
             context["meta"]["fallback_sections"].append("板块")
@@ -1500,20 +1945,6 @@ class MarketDataService:
                 {"name": "高股息/红利", "pct_chg": "+1.80%", "pct_num": 1.80},
                 {"name": "新能源汽车", "pct_chg": "+1.20%", "pct_num": 1.20}
             ]
-
-        # 3. Professional 7x24 Financial & Market News Headlines (财联社电报优先)
-        context["latest_news_detail"] = []
-        try:
-            from services.news_service import NewsService
-            cls_news = NewsService.get_cls_telegraph_news(limit=15)
-            for item in cls_news:
-                context["latest_news_detail"].append(item)
-                # Backward-compatible formatted string
-                imp_badge = " [🔥重点]" if item.get("is_important") else ""
-                formatted_str = f"[{item.get('time', '')} 财联社{imp_badge}] {item.get('title', '')}"
-                context["latest_news"].append(formatted_str)
-        except Exception as e:
-            logger.warning(f"Error fetching telegraph news from NewsService: {e}")
 
         if not context["latest_news"]:
             context["meta"]["fallback_sections"].append("快讯")
@@ -1529,19 +1960,99 @@ class MarketDataService:
 
     @classmethod
     def format_macro_prompt_block(cls, context: Dict[str, Any]) -> str:
-        """Format market macro overview into clear Markdown block for LLM Prompts with session context"""
+        """Format A-share & global cross-market macro overview into Markdown block for LLM Prompts"""
         indices_list = context.get("indices", [])
         sectors_list = context.get("hot_sectors", [])
         news_list = context.get("latest_news", [])
         news_detail = context.get("latest_news_detail", [])
+        global_markets = context.get("global_markets") or {}
+        policy_events = context.get("policy_events") or []
+        calendar_events = context.get("economic_calendar") or []
+        macro_regime = context.get("macro_regime") or {}
 
-        indices_str = " | ".join([f"**{i['name']}**: {i['price']} ({i['pct_chg']})" for i in indices_list])
-        sectors_str = "、".join([f"**{s['name']}** ({s['pct_chg']})" for s in sectors_list[:6]])
-        
+        indices_str = " | ".join([f"**{i.get('name', '')}**: {i.get('price', '-')} ({i.get('pct_chg', '0.00%')})" for i in indices_list])
+        sectors_str = "、".join([f"**{s.get('name', '')}** ({s.get('pct_chg', '0.00%')})" for s in sectors_list[:6]])
+
+        # Format Composite Macro Regime banner
+        regime_block = ""
+        if macro_regime:
+            r_label = macro_regime.get("label", "宏观中性")
+            r_score = macro_regime.get("score", 50)
+            p_bias = macro_regime.get("policy_bias", "中性")
+            pos_guide = macro_regime.get("position_guidance", "")
+            ev_warn = macro_regime.get("event_window_warning")
+            warn_line = f"\n- ⚠️ **重磅日程窗口预警**: {ev_warn}" if ev_warn else ""
+            regime_block = f"""### 🧭 0. 综合宏观风偏状态机（外盘 + 7日中美政策 + 财经日历）：
+- **当前宏观状态**: 【**{r_label}** | 综合评分 **{r_score}/100** | 政策面偏向：{p_bias}】
+- **仓位纪律参考**: {pos_guide}{warn_line}"""
+
+        # Format 7-Day Persisted China/US Policy Memory Bank
+        if policy_events:
+            pol_lines = []
+            for p in policy_events[:8]:
+                pin_tag = " [📌置顶]" if p.get("is_pinned") else ""
+                sectors_tag = f" | 影响板块：{'、'.join(p['affected_sectors'])}" if p.get("affected_sectors") else ""
+                pol_lines.append(
+                    f"- **[{p.get('published_date', '')} {p.get('region', '中国')}·{p.get('policy_category', '')}·{p.get('sentiment', '中性')}{pin_tag}]** {p.get('title', '')}{sectors_tag}"
+                )
+            policy_section = "### 🏛️ 3. 近 7 日中美重大宏观政策记忆库（持久化留存，防快讯刷屏遗忘）：\n" + "\n".join(pol_lines)
+        else:
+            policy_section = "### 🏛️ 3. 近 7 日中美重大宏观政策记忆库：\n- 近期暂未沉淀新的重大货币/财政/产业政策事件。"
+
+        # Format Upcoming & Recent China/US Economic Calendar
+        if calendar_events:
+            cal_lines = []
+            for c in calendar_events[:10]:
+                star_str = "★" * min(5, max(1, int(c.get("importance", 3))))
+                imminent_tag = " [⏰48h重磅预警]" if c.get("is_imminent") else ""
+                vals = []
+                if c.get("previous_val"):
+                    vals.append(f"前值:{c['previous_val']}")
+                if c.get("consensus_val"):
+                    vals.append(f"预期:{c['consensus_val']}")
+                if c.get("actual_val"):
+                    vals.append(f"公布:{c['actual_val']}({c.get('surprise_tag', '')})")
+                val_str = f" （{' | '.join(vals)}）" if vals else ""
+                cal_lines.append(
+                    f"- **[{c.get('day_badge', '')} {c.get('event_date', '')} {c.get('event_time', '')} {c.get('country', '')} {star_str}{imminent_tag}]** {c.get('title', '')}{val_str}"
+                )
+            calendar_section = "### 📅 4. 中美核心宏观财经日历与预期差（近期及未来 7 日）：\n" + "\n".join(cal_lines)
+        else:
+            calendar_section = "### 📅 4. 中美核心宏观财经日历（近期及未来 7 日）：\n- 未来 7 日暂无额外高星级中美宏观数据日程。"
+
+        # Format Global Cross-Market & Macro Anchors block
+        us_list = global_markets.get("us_indices") or []
+        china_proxy_list = global_markets.get("china_proxy") or []
+        fx_list = global_markets.get("fx_rates_commodities") or []
+        g_sentiment = global_markets.get("sentiment") or {}
+
+        if us_list or china_proxy_list or fx_list:
+            us_str = " | ".join([f"**{x['name']}**: {x.get('price_text', x['price'])} ({x['pct_chg']})" for x in us_list]) or "暂无"
+            china_str = " | ".join([f"**{x['name']}**: {x.get('price_text', x['price'])} ({x['pct_chg']})" for x in china_proxy_list]) or "暂无"
+            fx_parts = []
+            for x in fx_list:
+                extra = f" / {x['change_bp_text']}" if x.get("change_bp_text") else ""
+                fx_parts.append(f"**{x['name']}**: {x.get('price_text', x['price'])} ({x['pct_chg']}{extra})")
+            fx_str = " | ".join(fx_parts) or "暂无"
+
+            g_regime_label = g_sentiment.get("label", "外盘中性")
+            g_score = g_sentiment.get("score", 50)
+            g_summary = g_sentiment.get("summary", "")
+
+            global_section = f"""### 🌍 2. 全球外盘、中国资产先行风向标与汇率美债锚：
+- **外盘风偏评估**: 【**{g_regime_label}** | 综合评分 {g_score}/100】{g_summary}
+- **隔夜美股与科技映射**: {us_str}
+- **中概与港股/A50先行指标**: {china_str}
+- **汇率、利率与大宗商品**: {fx_str}
+- *跨市场传导参考*：纳指/费城半导体联动A股芯片与AI算力；中概金龙与富时A50预告A股开盘情绪；离岸人民币升值（数值走低）利好外资回流权重；10年美债收益率走高承压高估值成长股、利好高股息红利；黄金原油反映通胀与避险预期。"""
+        else:
+            global_section = """### 🌍 2. 全球外盘、中国资产先行风向标与汇率美债锚：
+- 暂未获取到实时外盘、汇率及美债数据（网络受限或接口临时不可用），当前研判以 A 股盘面、板块资金与个股技术面为主。"""
+
         # Build richer news lines for LLM if detail available
         if news_detail:
             news_lines = []
-            for n in news_detail[:8]:
+            for n in news_detail[:10]:
                 imp = " [重磅关注]" if n.get("is_important") else ""
                 t = n.get("title", "")
                 c = n.get("content", "")
@@ -1560,24 +2071,32 @@ class MarketDataService:
         is_weekend = now.weekday() >= 5
         last_trade_date = cls.get_latest_trading_date()
         if is_weekend:
-            market_session_note = f"> 📅 **市场时点说明**：当前为周末休市状态。大盘主要指数与个股技术指标均为最近一个有效交易日（**{last_trade_date}**）终盘收盘对账快照，宏观财经快讯为实时动态更新，属于正常口径一致数据。\n"
+            market_session_note = f"> 📅 **市场时点说明**：当前为周末休市状态。A股主要指数与个股技术指标均为最近一个有效交易日（**{last_trade_date}**）终盘收盘对账快照，外盘与宏观财经快讯为最新动态快照，属于正常口径一致数据。\n"
         else:
             market_session_note = f"> 📅 **市场时点说明**：基准交易日为 **{last_trade_date}**，数据时间：{meta.get('updated_at', cls._now_text())}。\n"
 
         data_quality_note = (
-            f"\n> ⚠️ 数据质量提示：{ '、'.join(fallback_sections) }暂不可用，相关内容为演示回退数据；不得据此给出买卖、仓位或价格建议。\n"
+            f"\n> ⚠️ 数据质量提示：{'、'.join(fallback_sections)}暂不可用，相关内容为演示回退数据；不得据此给出买卖、仓位或价格建议。\n"
             if fallback_sections else ""
         )
 
-        block = f"""## 🌐 【全市场大盘情绪、领涨热点板块与权威财经消息面（财联社7x24H）】
+        block = f"""## 🌐 【全市场大盘情绪、全球外盘联动、7日中美政策记忆、财经日历与热点消息面】
 {market_session_note}
-### 📊 1. 大盘主要指数表现 (基准交易日: {last_trade_date})：
+{regime_block}
+
+### 📊 1. A股大盘主要指数表现 (基准交易日: {last_trade_date})：
 {indices_str}
 
-### 🔥 2. 当前主力资金领涨与最热板块：
+{global_section}
+
+{policy_section}
+
+{calendar_section}
+
+### 🔥 5. 当前主力资金领涨与最热板块：
 {sectors_str}
 
-### 📰 3. 权威财经一手快讯与政策动向（财联社实时电报）：
+### 📰 6. 权威财经一手快讯与政策动向（财联社实时电报）：
 {news_str}
 {data_quality_note}
 """
