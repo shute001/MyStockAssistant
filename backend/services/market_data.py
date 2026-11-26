@@ -50,6 +50,18 @@ class MarketDataService:
     _eastmoney_disabled_until: float = 0.0
     _global_macro_cache: Dict[str, Any] = {"data": None, "cached_at": 0.0}
     _GLOBAL_MACRO_CACHE_TTL: float = 180.0  # 3 minutes cache for global markets
+    _trading_calendar_cache: Dict[str, Any] = {
+        "dates_set": set(),
+        "sorted_dates": [],
+        "synced_at": 0.0,
+    }
+    _TRADING_CALENDAR_TTL: float = 86400.0 * 7  # Refresh trading calendar every 7 days
+    _market_leaders_cache: Dict[str, Any] = {"items": [], "cached_at": 0.0, "source": ""}
+    _MARKET_LEADERS_TTL: float = 300.0  # 5 minutes cache for dynamic market leaders
+    _fundamentals_cache: Dict[str, tuple[Dict[str, Any], float]] = {}
+    _FUNDAMENTALS_TTL: float = 600.0  # 10 minutes cache for ROE / main flow / industry
+    _index_kline_cache: Dict[str, tuple[pd.DataFrame, float]] = {}
+    _INDEX_KLINE_TTL: float = 900.0  # 15 minutes cache for benchmark index K-lines
 
     _STOCK_NAME_CACHE: Dict[str, str] = {
         "600519": "贵州茅台",
@@ -83,36 +95,154 @@ class MarketDataService:
         return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
     @classmethod
+    def _ensure_trading_calendar(cls) -> tuple[set, List[str]]:
+        """
+        Load authentic China A-Share trading calendar with 3-tier resilience:
+        1. In-memory O(1) set & sorted list
+        2. Local disk cache (backend/trading_calendar_cache.json, 7-day TTL)
+        3. AkShare tool_trade_date_hist_sina() with 2.5s timeout -> persisted to disk
+        4. Statutory holiday + Mon-Fri deterministic fallback if completely offline
+        """
+        import bisect
+        import os
+
+        now_ts = time.time()
+        cache = cls._trading_calendar_cache
+        if cache["dates_set"] and (now_ts - cache["synced_at"] < cls._TRADING_CALENDAR_TTL):
+            return cache["dates_set"], cache["sorted_dates"]
+
+        cache_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "trading_calendar_cache.json")
+
+        # Try local disk cache first
+        if os.path.exists(cache_file):
+            try:
+                mtime = os.path.getmtime(cache_file)
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                dates_list = saved.get("dates") or []
+                if len(dates_list) > 200:
+                    sorted_d = sorted(set(str(d)[:10] for d in dates_list))
+                    cache["dates_set"] = set(sorted_d)
+                    cache["sorted_dates"] = sorted_d
+                    cache["synced_at"] = mtime
+                    if now_ts - mtime < cls._TRADING_CALENDAR_TTL:
+                        return cache["dates_set"], cache["sorted_dates"]
+            except Exception as e:
+                logger.debug(f"Failed reading trading calendar cache file: {e}")
+
+        # Try refreshing from AkShare with strict timeout so offline/sandbox never blocks
+        if HAS_AKSHARE:
+            try:
+                def _fetch_ak_cal() -> List[str]:
+                    df_cal = ak.tool_trade_date_hist_sina()
+                    if df_cal is not None and not df_cal.empty:
+                        col = df_cal.columns[0]
+                        return [str(v)[:10] for v in df_cal[col].tolist() if str(v)[:4] >= "2020"]
+                    return []
+
+                with ThreadPoolExecutor(max_workers=1) as ex:
+                    fetched_dates = ex.submit(_fetch_ak_cal).result(timeout=2.5)
+                if len(fetched_dates) > 200:
+                    sorted_d = sorted(set(fetched_dates))
+                    cache["dates_set"] = set(sorted_d)
+                    cache["sorted_dates"] = sorted_d
+                    cache["synced_at"] = now_ts
+                    try:
+                        with open(cache_file, "w", encoding="utf-8") as f:
+                            json.dump({"updated_at": cls._now_text(), "dates": sorted_d}, f)
+                    except Exception:
+                        pass
+                    return cache["dates_set"], cache["sorted_dates"]
+            except Exception as e:
+                logger.debug(f"Trading calendar remote sync skipped/fallback: {e}")
+
+        if cache["dates_set"]:
+            cache["synced_at"] = now_ts
+            return cache["dates_set"], cache["sorted_dates"]
+
+        # Deterministic fallback: Mon-Fri minus fixed China statutory holidays (Jan 1, May 1-5, Oct 1-7)
+        fallback_dates: List[str] = []
+        cur = datetime.date(2022, 1, 1)
+        end = datetime.date(bj_now().year + 1, 12, 31)
+        while cur <= end:
+            if cur.weekday() < 5:
+                is_fixed_holiday = (
+                    (cur.month == 1 and cur.day == 1)
+                    or (cur.month == 5 and 1 <= cur.day <= 3)
+                    or (cur.month == 10 and 1 <= cur.day <= 7)
+                )
+                if not is_fixed_holiday:
+                    fallback_dates.append(cur.strftime("%Y-%m-%d"))
+            cur += datetime.timedelta(days=1)
+
+        cache["dates_set"] = set(fallback_dates)
+        cache["sorted_dates"] = fallback_dates
+        cache["synced_at"] = now_ts
+        return cache["dates_set"], cache["sorted_dates"]
+
+    @classmethod
+    def is_trading_day(cls, dt: Optional[datetime.date] = None) -> bool:
+        """Check whether a given date (defaults to today Beijing time) is an open A-Share trading day."""
+        target = dt or bj_now().date()
+        d_str = target.strftime("%Y-%m-%d")
+        dates_set, sorted_dates = cls._ensure_trading_calendar()
+        if sorted_dates and sorted_dates[0] <= d_str <= sorted_dates[-1]:
+            return d_str in dates_set
+        return target.weekday() < 5
+
+    @classmethod
+    def get_previous_trading_date(cls, ref_date: Optional[datetime.date] = None) -> str:
+        """Return the latest completed trading date strictly BEFORE ref_date (YYYY-MM-DD)."""
+        import bisect
+        target = ref_date or bj_now().date()
+        d_str = target.strftime("%Y-%m-%d")
+        _, sorted_dates = cls._ensure_trading_calendar()
+        if sorted_dates:
+            idx = bisect.bisect_left(sorted_dates, d_str)
+            if idx > 0:
+                return sorted_dates[idx - 1]
+        prev_dt = target - datetime.timedelta(days=1)
+        while prev_dt.weekday() >= 5:
+            prev_dt -= datetime.timedelta(days=1)
+        return prev_dt.strftime("%Y-%m-%d")
+
+    @classmethod
     def get_latest_trading_date(cls) -> str:
         """
-        Calculate the expected latest completed or ongoing trading day string (YYYY-MM-DD).
-        - Saturday (5) / Sunday (6): rolls back to Friday.
-        - Weekday before 09:15: rolls back to previous trading day.
-        - Weekday after 09:15: current day.
+        Calculate the expected latest completed or ongoing trading day string (YYYY-MM-DD)
+        using the authentic China A-Share trading calendar (handles statutory holidays & weekends).
+        - Non-trading day (weekend / statutory holiday): rolls back to last open trading day.
+        - Trading day before 09:15: rolls back to previous open trading day.
+        - Trading day at/after 09:15: current day.
         """
+        import bisect
         now = bj_now()
         dt = now.date()
-        if dt.weekday() == 5:  # Saturday
-            dt = dt - datetime.timedelta(days=1)
-        elif dt.weekday() == 6:  # Sunday
-            dt = dt - datetime.timedelta(days=2)
-        elif now.hour < 9 or (now.hour == 9 and now.minute < 15):
-            prev_dt = dt - datetime.timedelta(days=1)
-            while prev_dt.weekday() >= 5:
-                prev_dt -= datetime.timedelta(days=1)
-            dt = prev_dt
-        return dt.strftime("%Y-%m-%d")
+        d_str = dt.strftime("%Y-%m-%d")
+        dates_set, sorted_dates = cls._ensure_trading_calendar()
+
+        if cls.is_trading_day(dt):
+            if now.hour < 9 or (now.hour == 9 and now.minute < 15):
+                return cls.get_previous_trading_date(dt)
+            return d_str
+
+        if sorted_dates:
+            idx = bisect.bisect_right(sorted_dates, d_str) - 1
+            if idx >= 0:
+                return sorted_dates[idx]
+
+        return cls.get_previous_trading_date(dt)
 
     @classmethod
     def is_trading_time(cls) -> bool:
         """
         Check if China A-Share market is currently in active trading session.
-        Monday to Friday (weekday 0-4):
+        Respects both weekends AND statutory holidays via trading calendar:
         - Morning session: 09:15 - 11:35 (including call auction and buffer)
         - Afternoon session: 12:55 - 15:05 (including closing call auction and buffer)
         """
         now = bj_now()
-        if now.weekday() >= 5:  # Saturday or Sunday
+        if not cls.is_trading_day(now.date()):
             return False
         # Morning: 09:15 to 11:35
         if (now.hour == 9 and now.minute >= 15) or (now.hour == 10) or (now.hour == 11 and now.minute <= 35):
@@ -251,19 +381,23 @@ class MarketDataService:
 
     @classmethod
     def get_batch_realtime_quotes(cls, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
-        """Fetch batch real-time prices for Stocks & ETFs in 1 request (50ms)"""
+        """
+        Fetch batch full real-time quotes for Stocks & ETFs via Tencent Finance full quote API.
+        Includes OHLC, prev_close, turnover_rate, PE(dynamic/TTM), PB, amplitude,
+        float/total market cap, and limit-up/down prices.
+        """
         if not symbols:
             return {}
 
-        formatted_symbols = [cls.format_symbol(s) for s in symbols]
+        formatted_symbols = list(dict.fromkeys(cls.format_symbol(s) for s in symbols if s))
         items = []
         for s in formatted_symbols:
             prefix, _ = cls.get_symbol_prefix_and_market(s)
-            items.append(f"s_{prefix}{s}")
+            items.append(f"{prefix}{s}")
 
-        results = {}
-        # Chunk items into batches of 300 to prevent HTTP GET URL overflow (qt.gtimg.cn URL limit)
-        chunk_size = 300
+        results: Dict[str, Dict[str, Any]] = {}
+        # Full quote payload is ~350 bytes/symbol; chunk size 80 keeps URL short and latency ~60ms
+        chunk_size = 80
         any_success = False
 
         for i in range(0, len(items), chunk_size):
@@ -278,28 +412,102 @@ class MarketDataService:
                     if not line:
                         continue
                     parts = line.split('~')
-                    if len(parts) > 5 and parts[2]:
+                    if len(parts) > 35 and parts[2]:
                         name = parts[1].strip()
-                        code = parts[2].zfill(6)
-                        price = float(parts[3]) if parts[3] else 0.0
-                        pct = float(parts[5]) if parts[5] else 0.0
-                        vol = float(parts[6]) if len(parts) > 6 and parts[6] else 0.0
-                        amt_wan = float(parts[7]) if len(parts) > 7 and parts[7] else 0.0
-                        mcap_yi = float(parts[9]) if len(parts) > 9 and parts[9] else 0.0
-                        stype = parts[10].strip() if len(parts) > 10 else ""
+                        code = parts[2].strip().zfill(6)
+                        price = cls._safe_float(parts[3], 0.0) or 0.0
+                        prev_close = cls._safe_float(parts[4], 0.0) or 0.0
+                        open_p = cls._safe_float(parts[5], 0.0) or 0.0
+                        vol = cls._safe_float(parts[6], 0.0) or 0.0
+                        chg = cls._safe_float(parts[31], 0.0) or 0.0
+                        pct = cls._safe_float(parts[32], 0.0) or 0.0
+                        high_p = cls._safe_float(parts[33], 0.0) or 0.0
+                        low_p = cls._safe_float(parts[34], 0.0) or 0.0
+                        amt_wan = cls._safe_float(parts[37], 0.0) or 0.0
+                        turnover_rate = cls._safe_float(parts[38], 0.0) or 0.0
+                        pe_dynamic = cls._safe_float(parts[39], None) if len(parts) > 39 else None
+                        amplitude = cls._safe_float(parts[43], 0.0) or 0.0 if len(parts) > 43 else 0.0
+                        float_mcap_yi = cls._safe_float(parts[44], 0.0) or 0.0 if len(parts) > 44 else 0.0
+                        mcap_yi = cls._safe_float(parts[45], 0.0) or 0.0 if len(parts) > 45 else 0.0
+                        pb_val = cls._safe_float(parts[46], None) if len(parts) > 46 else None
+                        limit_up = cls._safe_float(parts[47], None) if len(parts) > 47 else None
+                        limit_down = cls._safe_float(parts[48], None) if len(parts) > 48 else None
+                        pe_ttm = cls._safe_float(parts[52], None) if len(parts) > 52 else None
+                        pe_static = cls._safe_float(parts[53], None) if len(parts) > 53 else None
+                        stype = parts[61].strip() if len(parts) > 61 else ""
+
+                        is_etf_code = code.startswith(("51", "159", "56", "58", "15", "16", "501"))
+                        if is_etf_code and pb_val == 0.0:
+                            pb_val = None
+                        if prev_close <= 0 and price > 0:
+                            prev_close = round(price - chg, 3)
+
                         if name:
                             cls._STOCK_NAME_CACHE[code] = name
                         results[code] = {
                             "symbol": code,
                             "name": name,
                             "current_price": price,
+                            "prev_close": prev_close,
+                            "open_price": open_p,
+                            "high_price": high_p,
+                            "low_price": low_p,
+                            "change": chg,
                             "pct_chg": f"{pct:+.2f}%",
                             "pct_chg_num": pct,
                             "volume": vol,
                             "amount_wan": amt_wan,
                             "amount_yi": round(amt_wan / 10000.0, 2),
+                            "turnover_rate": turnover_rate,
+                            "amplitude": amplitude,
+                            "pe_dynamic": pe_dynamic,
+                            "pe_ttm": pe_ttm if pe_ttm is not None else pe_dynamic,
+                            "pe_static": pe_static,
+                            "pb": pb_val,
+                            "float_market_cap_yi": float_mcap_yi,
                             "market_cap_yi": mcap_yi,
-                            "stype": stype
+                            "limit_up_price": limit_up if (limit_up and limit_up > 0) else None,
+                            "limit_down_price": limit_down if (limit_down and limit_down > 0) else None,
+                            "stype": stype,
+                        }
+                    elif len(parts) > 5 and parts[2]:
+                        # Fallback compatibility if brief quote format returned
+                        name = parts[1].strip()
+                        code = parts[2].strip().zfill(6)
+                        price = cls._safe_float(parts[3], 0.0) or 0.0
+                        chg = cls._safe_float(parts[4], 0.0) or 0.0
+                        prev_close = round(price - chg, 3) if price > 0 else 0.0
+                        pct = cls._safe_float(parts[5], 0.0) or 0.0
+                        vol = cls._safe_float(parts[6], 0.0) or 0.0 if len(parts) > 6 else 0.0
+                        amt_wan = cls._safe_float(parts[7], 0.0) or 0.0 if len(parts) > 7 else 0.0
+                        mcap_yi = cls._safe_float(parts[9], 0.0) or 0.0 if len(parts) > 9 else 0.0
+                        if name:
+                            cls._STOCK_NAME_CACHE[code] = name
+                        results[code] = {
+                            "symbol": code,
+                            "name": name,
+                            "current_price": price,
+                            "prev_close": prev_close,
+                            "open_price": prev_close,
+                            "high_price": price,
+                            "low_price": price,
+                            "change": chg,
+                            "pct_chg": f"{pct:+.2f}%",
+                            "pct_chg_num": pct,
+                            "volume": vol,
+                            "amount_wan": amt_wan,
+                            "amount_yi": round(amt_wan / 10000.0, 2),
+                            "turnover_rate": 0.0,
+                            "amplitude": 0.0,
+                            "pe_dynamic": None,
+                            "pe_ttm": None,
+                            "pe_static": None,
+                            "pb": None,
+                            "float_market_cap_yi": 0.0,
+                            "market_cap_yi": mcap_yi,
+                            "limit_up_price": None,
+                            "limit_down_price": None,
+                            "stype": parts[10].strip() if len(parts) > 10 else "",
                         }
                 any_success = True
             except Exception as e:
@@ -308,7 +516,7 @@ class MarketDataService:
         if any_success:
             cls._quote_health = {
                 "status": "live" if results else "unavailable",
-                "source": "Tencent Finance",
+                "source": "Tencent Finance (Full Quote)",
                 "updated_at": cls._now_text(),
                 "message": "" if results else "行情源未返回有效报价"
             }
@@ -321,6 +529,315 @@ class MarketDataService:
             }
 
         return results
+
+    @classmethod
+    def get_batch_fundamental_enrichment(cls, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        """
+        Batch fetch ROE, Main Net Inflow (主力净流入万元), Industry, and PE/PB from EastMoney ulist API
+        with 10-minute in-memory TTL cache and graceful fallback when offline/rate-limited.
+        """
+        if not symbols:
+            return {}
+
+        now_ts = time.time()
+        out: Dict[str, Dict[str, Any]] = {}
+        missing_syms: List[str] = []
+
+        for raw_s in symbols:
+            s = cls.format_symbol(raw_s)
+            cached = cls._fundamentals_cache.get(s)
+            if cached and (now_ts - cached[1] < cls._FUNDAMENTALS_TTL):
+                out[s] = cached[0]
+            elif not s.startswith(("51", "159", "56", "58", "15", "16", "501")):
+                missing_syms.append(s)
+
+        missing_syms = list(dict.fromkeys(missing_syms))
+        if missing_syms and now_ts >= cls._eastmoney_disabled_until:
+            chunk_size = 60
+            for i in range(0, len(missing_syms), chunk_size):
+                chunk = missing_syms[i:i + chunk_size]
+                secids = []
+                for s in chunk:
+                    _, mkt = cls.get_symbol_prefix_and_market(s)
+                    secids.append(f"{mkt}.{s}")
+                url = (
+                    "http://push2.eastmoney.com/api/qt/ulist.np/get?"
+                    f"fltt=2&invt=2&fields=f12,f14,f9,f23,f37,f62,f100,f115&secids={','.join(secids)}"
+                )
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    res = json.loads(urllib.request.urlopen(req, timeout=2.5).read().decode("utf-8"))
+                    diff = (res.get("data") or {}).get("diff") or []
+                    for item in diff:
+                        code = str(item.get("f12") or "").strip().zfill(6)
+                        if not code:
+                            continue
+                        f62_raw = cls._safe_float(item.get("f62"), None)
+                        info = {
+                            "symbol": code,
+                            "roe": cls._safe_float(item.get("f37"), None),
+                            "pe_ttm_em": cls._safe_float(item.get("f115"), None) or cls._safe_float(item.get("f9"), None),
+                            "pb_em": cls._safe_float(item.get("f23"), None),
+                            "main_net_inflow_wan": round(f62_raw / 10000.0, 2) if f62_raw is not None else None,
+                            "industry": str(item.get("f100") or "").strip() or None,
+                        }
+                        cls._fundamentals_cache[code] = (info, now_ts)
+                        out[code] = info
+                except Exception as e:
+                    logger.debug(f"EastMoney fundamental batch enrichment fallback: {e}")
+                    break
+
+        return out
+
+    @classmethod
+    def get_market_active_leaders(cls, limit: int = 24) -> List[Dict[str, Any]]:
+        """
+        Dynamically discover active A-share sector/market leaders outside the user's static watchlist.
+        Dual-source resilience:
+          1. EastMoney A-share main net inflow + liquidity leaders (with real industry & ROE)
+          2. Sina Finance A-share active turnover leaders fallback
+        Applies strict risk & liquidity hygiene: non-ST, non-delisting, market cap >= 50亿,
+        amount >= 2亿, non-limit-locked (-3.5% <= pct_chg <= 9.2%), max 3 per industry.
+        """
+        now_ts = time.time()
+        if (
+            cls._market_leaders_cache["items"]
+            and (now_ts - cls._market_leaders_cache["cached_at"] < cls._MARKET_LEADERS_TTL)
+        ):
+            return cls._market_leaders_cache["items"][:limit]
+
+        raw_candidates: List[Dict[str, Any]] = []
+        source_used = ""
+
+        # 1. Primary: EastMoney Main Net Inflow Leaders
+        try:
+            url_em = (
+                "http://push2.eastmoney.com/api/qt/clist/get?"
+                "pn=1&pz=65&po=1&np=1&fltt=2&invt=2"
+                "&fields=f12,f14,f2,f3,f6,f8,f9,f20,f21,f23,f37,f62,f100,f115"
+                "&fid=f62&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
+            )
+            req = urllib.request.Request(url_em, headers={"User-Agent": "Mozilla/5.0"})
+            res = json.loads(urllib.request.urlopen(req, timeout=3.0).read().decode("utf-8"))
+            diff = (res.get("data") or {}).get("diff") or []
+            for row in diff:
+                code = str(row.get("f12") or "").strip().zfill(6)
+                name = str(row.get("f14") or "").strip()
+                if not code or not name:
+                    continue
+                price = cls._safe_float(row.get("f2"), 0.0) or 0.0
+                pct = cls._safe_float(row.get("f3"), 0.0) or 0.0
+                amt_yuan = cls._safe_float(row.get("f6"), 0.0) or 0.0
+                turnover = cls._safe_float(row.get("f8"), 0.0) or 0.0
+                pe_ttm = cls._safe_float(row.get("f115"), None) or cls._safe_float(row.get("f9"), None)
+                pb = cls._safe_float(row.get("f23"), None)
+                roe = cls._safe_float(row.get("f37"), None)
+                mcap_yuan = cls._safe_float(row.get("f20"), 0.0) or 0.0
+                inflow_yuan = cls._safe_float(row.get("f62"), None)
+                industry = str(row.get("f100") or "").strip() or "全市场主线"
+
+                info_fund = {
+                    "symbol": code,
+                    "roe": roe,
+                    "pe_ttm_em": pe_ttm,
+                    "pb_em": pb,
+                    "main_net_inflow_wan": round(inflow_yuan / 10000.0, 2) if inflow_yuan is not None else None,
+                    "industry": industry,
+                }
+                cls._fundamentals_cache[code] = (info_fund, now_ts)
+                raw_candidates.append({
+                    "symbol": code,
+                    "name": name,
+                    "price": price,
+                    "pct_chg": pct,
+                    "amount_yi": round(amt_yuan / 1e8, 2),
+                    "turnover_rate": turnover,
+                    "pe_ttm": pe_ttm,
+                    "pb": pb,
+                    "roe": roe,
+                    "market_cap_yi": round(mcap_yuan / 1e8, 2),
+                    "main_net_inflow_yi": round(inflow_yuan / 1e8, 2) if inflow_yuan is not None else None,
+                    "industry": industry,
+                })
+            if raw_candidates:
+                source_used = "EastMoney"
+        except Exception as e:
+            logger.debug(f"EastMoney market leaders discovery fallback to Sina: {e}")
+
+        # 2. Secondary Fallback: Sina Finance Active A-share Leaders (by turnover amount)
+        if not raw_candidates:
+            try:
+                url_sina = (
+                    "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                    "Market_Center.getHQNodeData?page=1&num=60&sort=amount&asc=0&node=hs_a&symbol=&_s_r_a=init"
+                )
+                req = urllib.request.Request(
+                    url_sina,
+                    headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"},
+                )
+                res = json.loads(urllib.request.urlopen(req, timeout=3.5).read().decode("utf-8"))
+                if isinstance(res, list):
+                    for row in res:
+                        code = str(row.get("code") or "").strip().zfill(6)
+                        name = str(row.get("name") or "").strip()
+                        if not code or not name:
+                            continue
+                        price = cls._safe_float(row.get("trade"), 0.0) or 0.0
+                        pct = cls._safe_float(row.get("changepercent"), 0.0) or 0.0
+                        amt_yuan = cls._safe_float(row.get("amount"), 0.0) or 0.0
+                        turnover = cls._safe_float(row.get("turnoverratio"), 0.0) or 0.0
+                        pe_val = cls._safe_float(row.get("per"), None)
+                        pb_val = cls._safe_float(row.get("pb"), None)
+                        mcap_wan = cls._safe_float(row.get("mktcap"), 0.0) or 0.0
+                        raw_candidates.append({
+                            "symbol": code,
+                            "name": name,
+                            "price": price,
+                            "pct_chg": pct,
+                            "amount_yi": round(amt_yuan / 1e8, 2),
+                            "turnover_rate": turnover,
+                            "pe_ttm": pe_val,
+                            "pb": pb_val,
+                            "roe": None,
+                            "market_cap_yi": round(mcap_wan / 10000.0, 2),
+                            "main_net_inflow_yi": None,
+                            "industry": "活跃成交龙头",
+                        })
+                    if raw_candidates:
+                        source_used = "Sina Finance"
+            except Exception as e:
+                logger.warning(f"Sina market leaders discovery failed: {e}")
+
+        # 3. Quality, Valuation Hygiene & Sector Diversification Filter
+        selected: List[Dict[str, Any]] = []
+        ind_counter: Dict[str, int] = {}
+        for item in raw_candidates:
+            sym = item["symbol"]
+            name = item["name"]
+            if "ST" in name.upper() or "退" in name or sym.startswith(("8", "4", "92")):
+                continue
+            if item["price"] <= 2.5 or item["amount_yi"] < 2.0 or item["market_cap_yi"] < 50.0:
+                continue
+            # Exclude locked limit-up (>9.2% on main board / >18.5% on 20cm) and sharp breakdowns
+            max_buyable_pct = 18.2 if sym.startswith(("300", "301", "688")) else 9.2
+            if item["pct_chg"] > max_buyable_pct or item["pct_chg"] < -3.5:
+                continue
+            # Fundamental hygiene: exclude severely loss-making companies (PE < 0 and ROE < 0)
+            pe_v = item.get("pe_ttm")
+            roe_v = item.get("roe")
+            if pe_v is not None and pe_v < 0 and (roe_v is None or roe_v < 0):
+                continue
+
+            ind = item.get("industry") or "活跃主线"
+            max_per_ind = 3 if ind not in ("活跃成交龙头", "全市场主线") else limit
+            if ind_counter.get(ind, 0) >= max_per_ind:
+                continue
+
+            ind_counter[ind] = ind_counter.get(ind, 0) + 1
+            cls._STOCK_NAME_CACHE[sym] = name
+            item["source"] = source_used
+            selected.append(item)
+            if len(selected) >= limit:
+                break
+
+        if selected:
+            cls._market_leaders_cache = {
+                "items": selected,
+                "cached_at": now_ts,
+                "source": source_used,
+            }
+        return selected
+
+    @classmethod
+    def get_index_kline(cls, index_symbol: str = "sh000300", days: int = 500) -> pd.DataFrame:
+        """
+        Fetch authentic daily K-lines for major A-share benchmark indices (e.g. CSI 300 'sh000300',
+        Shanghai Composite 'sh000001', ChiNext 'sz399006').
+        Avoids get_symbol_prefix_and_market collision ('000300' stock vs 'sh000300' index).
+        """
+        norm = index_symbol.lower().strip()
+        index_map = {
+            "sh000300": ("1.000300", "sh000300"),
+            "000300": ("1.000300", "sh000300"),
+            "hs300": ("1.000300", "sh000300"),
+            "sh000001": ("1.000001", "sh000001"),
+            "sz399006": ("0.399006", "sz399006"),
+            "sh000905": ("1.000905", "sh000905"),
+        }
+        secid, qq_code = index_map.get(norm, ("1.000300", "sh000300"))
+        cache_key = f"{qq_code}_{days}"
+        now_ts = time.time()
+        cached = cls._index_kline_cache.get(cache_key)
+        if cached and (now_ts - cached[1] < cls._INDEX_KLINE_TTL) and not cached[0].empty:
+            return cached[0].copy()
+
+        df = pd.DataFrame()
+        # 1. Primary: EastMoney Index K-line
+        if now_ts >= cls._eastmoney_disabled_until:
+            try:
+                url_em = (
+                    f"http://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}"
+                    f"&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
+                    f"&klt=101&fqt=1&end=20500101&lmt={days}"
+                )
+                req = urllib.request.Request(url_em, headers={"User-Agent": "Mozilla/5.0"})
+                res = json.loads(urllib.request.urlopen(req, timeout=3.0).read().decode("utf-8"))
+                klines = ((res.get("data") or {}).get("klines")) or []
+                records = []
+                for line in klines:
+                    parts = line.split(",")
+                    records.append({
+                        "date": parts[0],
+                        "symbol": qq_code,
+                        "open": float(parts[1]),
+                        "close": float(parts[2]),
+                        "high": float(parts[3]),
+                        "low": float(parts[4]),
+                        "volume": int(float(parts[5])),
+                        "pct_chg": float(parts[8]),
+                    })
+                if records:
+                    df = pd.DataFrame(records)
+            except Exception as e:
+                logger.debug(f"EastMoney index kline fallback to Tencent for {qq_code}: {e}")
+
+        # 2. Secondary Fallback: Tencent Index K-line (always fast & reliable)
+        if df.empty:
+            try:
+                url_qq = f"http://proxy.finance.qq.com/ifzq/appstock/app/fqkline/get?param={qq_code},day,,,{days},"
+                req = urllib.request.Request(
+                    url_qq,
+                    headers={"User-Agent": "Mozilla/5.0", "Referer": "http://finance.qq.com/"},
+                )
+                res = json.loads(urllib.request.urlopen(req, timeout=4.0).read().decode("utf-8"))
+                klines = ((res.get("data") or {}).get(qq_code) or {}).get("day") or []
+                records = []
+                prev_c = None
+                for bar in klines:
+                    o_p, c_p, h_p, l_p = float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])
+                    vol = int(float(bar[5])) if len(bar) > 5 else 0
+                    pct = round((c_p - prev_c) / prev_c * 100.0, 2) if (prev_c and prev_c > 0) else 0.0
+                    prev_c = c_p
+                    records.append({
+                        "date": str(bar[0]),
+                        "symbol": qq_code,
+                        "open": o_p,
+                        "close": c_p,
+                        "high": h_p,
+                        "low": l_p,
+                        "volume": vol,
+                        "pct_chg": pct,
+                    })
+                if records:
+                    df = pd.DataFrame(records)
+            except Exception as e:
+                logger.warning(f"Tencent index kline failed for {qq_code}: {e}")
+
+        if not df.empty:
+            df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+            df = df.sort_values("date").reset_index(drop=True)
+            cls._index_kline_cache[cache_key] = (df, now_ts)
+        return df
 
     @classmethod
     def get_realtime_quote(cls, symbol: str) -> Dict[str, Any]:
@@ -800,7 +1317,14 @@ class MarketDataService:
             return df
 
     @classmethod
-    def get_stock_kline(cls, symbol: str, days: int = 60, db: Optional[Session] = None, period: str = "day") -> pd.DataFrame:
+    def get_stock_kline(
+        cls,
+        symbol: str,
+        days: int = 60,
+        db: Optional[Session] = None,
+        period: str = "day",
+        preloaded_quote: Optional[Dict[str, Any]] = None,
+    ) -> pd.DataFrame:
         """
         Fetch stock/ETF K-line with multi-timeframe support ('day', 'week', 'month').
         Local Database First: checks SQLite 'stock_klines' table; if missing or stale,
@@ -819,25 +1343,45 @@ class MarketDataService:
                 ).order_by(StockKline.date.asc()).all()
 
                 if len(db_records) >= 20:
+                    now = bj_now()
+                    today_str = now.strftime("%Y-%m-%d")
+                    is_today_open = cls.is_trading_day(now.date())
+                    # Before 15:10 on an open trading day, yesterday's settled bar + in-memory live overlay is completely fresh!
+                    in_intraday_window = is_today_open and (now.hour < 15 or (now.hour == 15 and now.minute < 10))
+                    prev_trade_date = cls.get_previous_trading_date(now.date())
+                    min_required_date = prev_trade_date if in_intraday_window else expected_trade_date
+
                     latest_record_date = db_records[-1].date
-                    # Check if local records contain the latest expected trading date
-                    # Also check if turnover is not entirely 0.0 for all records (legacy corrupt data)
-                    has_real_turnover = any((r.turnover or 0.0) > 0.0 for r in db_records[-5:])
-                    
-                    # Verify DB latest close against realtime quote to prevent mock pollution or split divergence
-                    quote = cls.get_realtime_quote(symbol)
-                    q_price = quote.get("current_price", 0.0)
+                    is_etf_sym = symbol.startswith(("51", "159", "56", "58", "15", "16"))
+                    has_real_turnover = is_etf_sym or any((r.turnover or 0.0) > 0.0 for r in db_records[-5:])
+
+                    # Split/ex-dividend check: ONLY compare prices representing the SAME settled session!
+                    # Never invalidate DB klines just because today's intraday price moved >3% from yesterday's close!
+                    quote = preloaded_quote if preloaded_quote is not None else cls.get_realtime_quote(symbol)
+                    q_price = float(quote.get("current_price") or 0.0)
+                    q_prev_close = float(quote.get("prev_close") or 0.0)
                     db_last_close = float(db_records[-1].close or 0.0)
                     price_divergent = False
-                    if q_price > 0 and db_last_close > 0:
-                        if abs(db_last_close - q_price) / q_price > 0.03:
-                            price_divergent = True
-                            logger.warning(
-                                f"DB kline price divergent for {symbol}: DB close={db_last_close}, quote={q_price} "
-                                f"(diff {abs(db_last_close - q_price) / q_price:.1%}). Invalidate DB cache."
-                            )
 
-                    if latest_record_date >= expected_trade_date and has_real_turnover and not price_divergent:
+                    if not in_intraday_window and latest_record_date == expected_trade_date:
+                        if q_price > 0 and db_last_close > 0 and abs(db_last_close - q_price) / q_price > 0.025:
+                            price_divergent = True
+                    elif in_intraday_window and q_prev_close > 0:
+                        if latest_record_date == prev_trade_date and db_last_close > 0:
+                            if abs(db_last_close - q_prev_close) / q_prev_close > 0.025:
+                                price_divergent = True
+                        elif latest_record_date == today_str and len(db_records) >= 2:
+                            db_prev_close = float(db_records[-2].close or 0.0)
+                            if db_prev_close > 0 and abs(db_prev_close - q_prev_close) / q_prev_close > 0.025:
+                                price_divergent = True
+
+                    if price_divergent:
+                        logger.warning(
+                            f"Forward-split/dividend adjustment detected for {symbol} "
+                            f"(DB latest={latest_record_date}:{db_last_close}, quote={q_price}, prev_close={q_prev_close}). Refreshing K-lines."
+                        )
+
+                    if latest_record_date >= min_required_date and has_real_turnover and not price_divergent:
                         records = []
                         for r in db_records:
                             records.append({
@@ -851,13 +1395,52 @@ class MarketDataService:
                                 "boll_up": r.boll_up, "boll_mid": r.boll_mid, "boll_down": r.boll_down,
                                 "vol_ratio": r.vol_ratio
                             })
+
+                        # Dynamic in-memory live bar synthesis/update during trading day (0 DB writes, 0 remote K-line fetches!)
+                        if q_price > 0 and is_today_open and (now.hour > 9 or (now.hour == 9 and now.minute >= 25)):
+                            q_pct = float(quote.get("pct_chg_num") or 0.0)
+                            q_vol = int(quote.get("volume") or 0)
+                            q_amt = float(quote.get("amount_wan") or 0.0) * 10000.0
+                            q_open = float(quote.get("open_price") or 0.0)
+                            q_high = float(quote.get("high_price") or 0.0)
+                            q_low = float(quote.get("low_price") or 0.0)
+                            q_turn = float(quote.get("turnover_rate") or 0.0)
+                            ref_open = q_open if q_open > 0 else (q_prev_close if q_prev_close > 0 else q_price)
+                            ref_high = max(ref_open, q_price, q_high) if q_high > 0 else max(ref_open, q_price)
+                            ref_low = min(ref_open, q_price, q_low) if q_low > 0 else min(ref_open, q_price)
+                            if records[-1]["date"] < today_str:
+                                records.append({
+                                    "date": today_str,
+                                    "symbol": symbol,
+                                    "open": ref_open,
+                                    "close": q_price,
+                                    "high": ref_high,
+                                    "low": ref_low,
+                                    "volume": q_vol,
+                                    "amount": q_amt,
+                                    "pct_chg": q_pct,
+                                    "turnover": q_turn,
+                                })
+                            elif records[-1]["date"] == today_str:
+                                if q_open > 0:
+                                    records[-1]["open"] = q_open
+                                records[-1]["close"] = q_price
+                                records[-1]["high"] = max(float(records[-1]["high"] or q_price), ref_high)
+                                records[-1]["low"] = min(float(records[-1]["low"] or q_price), ref_low)
+                                records[-1]["pct_chg"] = q_pct
+                                if q_turn > 0:
+                                    records[-1]["turnover"] = q_turn
+                                if q_vol > 0:
+                                    records[-1]["volume"] = max(int(records[-1]["volume"] or 0), q_vol)
+                                if q_amt > 0:
+                                    records[-1]["amount"] = max(float(records[-1]["amount"] or 0.0), q_amt)
+
                         df_daily = pd.DataFrame(records)
-                        # Recalculate indicators dynamically so Wilder RSI and latest algorithm refinements are immediately active
                         df_daily = cls._calculate_indicators(df_daily)
                     else:
                         logger.info(
-                            f"Local K-lines for {symbol} may need refresh "
-                            f"(latest: {latest_record_date}, expected: {expected_trade_date}, divergent: {price_divergent}). Attempting remote fetch..."
+                            f"Local K-lines for {symbol} need sync "
+                            f"(latest: {latest_record_date}, required: {min_required_date}, divergent: {price_divergent}). Fetching remote..."
                         )
             except Exception as e:
                 logger.warning(f"Failed to read kline from DB for {symbol}: {e}")
@@ -911,21 +1494,28 @@ class MarketDataService:
         return df_daily.tail(days).reset_index(drop=True).replace({np.nan: None})
 
     @classmethod
-    def get_stock_indicators_summary(cls, symbol: str, name: str = "", db: Optional[Session] = None) -> Dict[str, Any]:
+    def get_stock_indicators_summary(
+        cls,
+        symbol: str,
+        name: str = "",
+        db: Optional[Session] = None,
+        preloaded_quote: Optional[Dict[str, Any]] = None,
+        preloaded_fund: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
-        Generate deep quantitative indicator summary for LLM analysis.
+        Generate deep quantitative & fundamental indicator summary for LLM analysis.
         Includes:
-        1. Real-time quote & intraday performance
-        2. Annual macro context (1-year price percentile, MA120/MA250 annual line status, 1-year high/low)
-        3. Oscillators & Momentum (MACD, KDJ, RSI6/12/24, BOLL upper/mid/lower)
-        4. Volume MA & Volume Ratio (vol_ratio)
-        5. Recent 10-day K-line sequence (OHLCV, entity pattern, volume amplification)
-        6. Quantitative morphology pattern synthesis
+        1. Real-time full quote (OHLC, turnover_rate, PE_TTM/PE_dynamic, PB, market cap, limit prices)
+        2. Fundamental & flow enrichment (ROE, main net inflow, industry, valuation risk tag)
+        3. Annual macro context (1-year price percentile, MA120/MA250 annual line status, 1-year high/low)
+        4. Oscillators & Momentum (MACD, KDJ, RSI6/12/24, BOLL upper/mid/lower)
+        5. Volume MA & Volume Ratio (vol_ratio)
+        6. Recent 10-day K-line sequence & quantitative morphology pattern synthesis
         """
         symbol = cls.format_symbol(symbol)
-        quote = cls.get_realtime_quote(symbol)
+        quote = preloaded_quote if preloaded_quote is not None else cls.get_realtime_quote(symbol)
         # Fetch 365 days to ensure annual MA250 and 1-year high/low percentiles are exact
-        df = cls.get_stock_kline(symbol, days=365, db=db)
+        df = cls.get_stock_kline(symbol, days=365, db=db, preloaded_quote=quote)
         
         if df.empty:
             return {"symbol": symbol, "name": name or cls.get_stock_name(symbol), "error": "No market data available"}
@@ -1300,23 +1890,68 @@ class MarketDataService:
         if weekly_context.get("is_weekly_breakout_pullback"):
             strategy_suitabilities.insert(0, "周线倍量回测10/20周线战法 (主升浪起航/缩量回踩生命支撑带)")
 
+        # Valuation & Fundamental Enrichment (PE / PB / ROE / Turnover / Market Cap / Main Net Inflow)
+        fund_info = preloaded_fund
+        if fund_info is None and not is_etf:
+            fund_info = cls.get_batch_fundamental_enrichment([symbol]).get(symbol, {})
+        fund_info = fund_info or {}
+
+        pe_ttm_val = quote.get("pe_ttm") if quote.get("pe_ttm") is not None else fund_info.get("pe_ttm_em")
+        pe_dyn_val = quote.get("pe_dynamic")
+        pb_val = quote.get("pb") if quote.get("pb") is not None else fund_info.get("pb_em")
+        roe_val = fund_info.get("roe")
+        main_inflow_wan = fund_info.get("main_net_inflow_wan")
+        live_turnover = float(quote.get("turnover_rate") or 0.0)
+        eff_turnover = live_turnover if live_turnover > 0 else round(float(latest.get("turnover") or 0.0), 2)
+        mcap_yi = float(quote.get("market_cap_yi") or 0.0)
+        float_mcap_yi = float(quote.get("float_market_cap_yi") or 0.0)
+
+        if is_etf:
+            val_tag = f"ETF指数基金 (1年价格分位 {price_percentile_1y}%)"
+        elif pe_ttm_val is not None and pe_ttm_val < 0:
+            val_tag = f"⚠️ 亏损状态 (PE_TTM={pe_ttm_val:.1f}，警惕业绩暴雷与基本面风险)"
+        elif pe_ttm_val is not None and pe_ttm_val <= 18 and (pb_val is None or pb_val <= 2.5):
+            val_tag = f"低估值安全垫 (PE_TTM={pe_ttm_val:.1f}, PB={pb_val or '-'})"
+        elif pe_ttm_val is not None and pe_ttm_val >= 65:
+            val_tag = f"高估值高弹性区 (PE_TTM={pe_ttm_val:.1f}，须严守短中线量价止损)"
+        elif pe_ttm_val is not None:
+            val_tag = f"估值适中 (PE_TTM={pe_ttm_val:.1f}, PB={pb_val or '-'})"
+        else:
+            val_tag = "暂无PE口径"
+
+        valuation_and_fundamentals = {
+            "pe_ttm": pe_ttm_val,
+            "pe_dynamic": pe_dyn_val,
+            "pb": pb_val,
+            "roe_pct": roe_val,
+            "turnover_rate_pct": eff_turnover,
+            "market_cap_yi": round(mcap_yi, 2) if mcap_yi > 0 else None,
+            "float_market_cap_yi": round(float_mcap_yi, 2) if float_mcap_yi > 0 else None,
+            "main_net_inflow_wan": main_inflow_wan,
+            "limit_up_price": quote.get("limit_up_price"),
+            "limit_down_price": quote.get("limit_down_price"),
+            "industry": fund_info.get("industry"),
+            "valuation_status": val_tag,
+        }
+
         return {
             "symbol": symbol,
             "name": real_name,
             "asset_type": asset_type,
             "is_etf": is_etf,
             "strategy_suitability": strategy_suitabilities,
+            "valuation_and_fundamentals": valuation_and_fundamentals,
             # Multi-timeframe context
             "weekly_context": weekly_context,
             "monthly_context": monthly_context,
             "date": str(latest["date"]),
             "current_price": real_price,
             "pct_chg": real_pct_chg,
-            "open": round(float(latest["open"]), 2),
-            "high": round(float(latest["high"]), 2),
-            "low": round(float(latest["low"]), 2),
+            "open": round(float(quote.get("open_price") or latest["open"]), 2),
+            "high": round(float(quote.get("high_price") or latest["high"]), 2),
+            "low": round(float(quote.get("low_price") or latest["low"]), 2),
             "volume": int(latest["volume"]),
-            "turnover": f"{round(float(latest.get('turnover', 0)), 2)}%",
+            "turnover": f"{eff_turnover:.2f}%",
             "vol_ratio": vol_ratio,
             "vol_status": vol_status,
             # Annual Context

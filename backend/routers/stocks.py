@@ -36,6 +36,13 @@ class WatchlistCreate(BaseModel):
     stop_loss_price: Optional[float] = None
     remark: Optional[str] = None
 
+@router.get("/portfolio/risk-analysis")
+def get_portfolio_risk_analysis(db: Session = Depends(get_db)):
+    """Compute portfolio sector concentration, 60-day return correlation matrix, CSI300 Beta, 95% VaR, and stop-loss coverage."""
+    from services.portfolio_risk import PortfolioRiskService
+    return PortfolioRiskService.analyze_portfolio_risk(db)
+
+
 @router.get("/positions")
 def get_positions(
     status: Optional[str] = Query("ACTIVE"),
@@ -729,6 +736,7 @@ class ConditionCreate(BaseModel):
     notify_wechat: bool = True
     notify_popup: bool = True
     strategy_note: Optional[str] = None
+    trigger_mode: Optional[str] = None  # INTRADAY | LATE_SESSION
     require_ai_recheck: bool = False
 
 class BatchConditionCreate(BaseModel):
@@ -746,6 +754,7 @@ class ConditionUpdate(BaseModel):
     notify_wechat: Optional[bool] = None
     notify_popup: Optional[bool] = None
     strategy_note: Optional[str] = None
+    trigger_mode: Optional[str] = None
     require_ai_recheck: Optional[bool] = None
 
 class ScreenerBuyAlertRequest(BaseModel):
@@ -798,6 +807,7 @@ def get_conditions(symbol: Optional[str] = None, db: Session = Depends(get_db)):
             "triggered_at": c.triggered_at.strftime("%Y-%m-%d %H:%M:%S") if c.triggered_at else None,
             "trigger_reason": c.trigger_reason,
             "strategy_note": c.strategy_note,
+            "trigger_mode": getattr(c, "trigger_mode", None) or "INTRADAY",
             "require_ai_recheck": getattr(c, "require_ai_recheck", False),
             "ai_recheck_result": getattr(c, "ai_recheck_result", None),
             "ai_recheck_reason": getattr(c, "ai_recheck_reason", None),
@@ -817,10 +827,20 @@ def create_condition(item: ConditionCreate, db: Session = Depends(get_db)):
     quote = MarketDataService.get_realtime_quote(sym)
     curr_p = quote.get("current_price", 0.0)
 
+    c_type_up = item.condition_type.upper()
+    default_t_mode = (
+        "LATE_SESSION"
+        if c_type_up in ("MA_CROSS_BELOW", "MA_CROSS_ABOVE", "MACD_DEATH_CROSS", "MACD_GOLDEN_CROSS")
+        else "INTRADAY"
+    )
+    eff_t_mode = (item.trigger_mode or default_t_mode).upper()
+    if eff_t_mode not in ("INTRADAY", "LATE_SESSION"):
+        eff_t_mode = default_t_mode
+
     cond = PositionCondition(
         symbol=sym,
         name=name,
-        condition_type=item.condition_type.upper(),
+        condition_type=c_type_up,
         condition_label=item.condition_label,
         target_value=item.target_value,
         ma_period=item.ma_period,
@@ -829,6 +849,7 @@ def create_condition(item: ConditionCreate, db: Session = Depends(get_db)):
         notify_wechat=item.notify_wechat,
         notify_popup=item.notify_popup,
         strategy_note=item.strategy_note,
+        trigger_mode=eff_t_mode,
         require_ai_recheck=getattr(item, 'require_ai_recheck', False),
         is_active=True,
         is_triggered=False
@@ -850,10 +871,19 @@ def batch_create_conditions(req: BatchConditionCreate, db: Session = Depends(get
     for item in req.conditions:
         item_sym = MarketDataService.format_symbol(item.symbol) if item.symbol else sym
         item_name = item.name or name
+        c_type_up = item.condition_type.upper()
+        default_t_mode = (
+            "LATE_SESSION"
+            if c_type_up in ("MA_CROSS_BELOW", "MA_CROSS_ABOVE", "MACD_DEATH_CROSS", "MACD_GOLDEN_CROSS")
+            else "INTRADAY"
+        )
+        eff_t_mode = (item.trigger_mode or default_t_mode).upper()
+        if eff_t_mode not in ("INTRADAY", "LATE_SESSION"):
+            eff_t_mode = default_t_mode
         cond = PositionCondition(
             symbol=item_sym,
             name=item_name,
-            condition_type=item.condition_type.upper(),
+            condition_type=c_type_up,
             condition_label=item.condition_label,
             target_value=item.target_value,
             ma_period=item.ma_period,
@@ -862,6 +892,7 @@ def batch_create_conditions(req: BatchConditionCreate, db: Session = Depends(get
             notify_wechat=item.notify_wechat,
             notify_popup=item.notify_popup,
             strategy_note=item.strategy_note,
+            trigger_mode=eff_t_mode,
             is_active=True,
             is_triggered=False
         )
@@ -906,6 +937,8 @@ def update_condition(condition_id: int, req: ConditionUpdate, db: Session = Depe
         cond.notify_popup = req.notify_popup
     if req.strategy_note is not None:
         cond.strategy_note = req.strategy_note
+    if req.trigger_mode is not None and req.trigger_mode.upper() in ("INTRADAY", "LATE_SESSION"):
+        cond.trigger_mode = req.trigger_mode.upper()
 
     db.commit()
     return {"status": "success", "message": "条件已更新"}

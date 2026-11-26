@@ -9,11 +9,40 @@ from services.market_data import MarketDataService
 router = APIRouter(prefix="/account", tags=["Account Funds"])
 
 class AccountFundPayload(BaseModel):
-    total_assets: float
+    total_assets: Optional[float] = None
     available_cash: float
     cash_balance: Optional[float] = 0.0
     withdrawable_cash: Optional[float] = 0.0
     frozen_amount: Optional[float] = 0.0
+
+
+def adjust_account_cash_on_trade(db: Session, trade_type: str, amount: float, fee: float = 0.0) -> None:
+    """
+    Synchronize AccountFund available_cash when a live BUY or SELL trade is recorded:
+    - BUY: deducts (amount + fee) from available_cash & cash_balance
+    - SELL: adds (amount - fee) to available_cash (A-share T+0 usable proceeds)
+    """
+    fund = db.query(AccountFund).first()
+    if not fund:
+        return
+
+    avail = float(fund.available_cash or 0.0)
+    c_bal = float(fund.cash_balance or 0.0)
+    withdrawable = float(fund.withdrawable_cash or 0.0)
+    t_type = (trade_type or "").upper()
+
+    if t_type == "BUY":
+        cost = round(float(amount or 0.0) + float(fee or 0.0), 2)
+        fund.available_cash = round(max(0.0, avail - cost), 2)
+        fund.cash_balance = round(c_bal - cost, 2)
+        fund.withdrawable_cash = round(max(0.0, min(fund.available_cash, withdrawable - cost)), 2)
+    elif t_type == "SELL":
+        proceeds = round(max(0.0, float(amount or 0.0) - float(fee or 0.0)), 2)
+        fund.available_cash = round(avail + proceeds, 2)
+        # In Flush/A-shares, T+0 sold proceeds enter available_cash immediately while withdrawable settles T+1
+        fund.cash_balance = round(c_bal + proceeds, 2)
+
+    fund.updated_at = bj_now()
 
 def get_account_fund_summary(db: Session) -> dict:
     """Calculate Flush-style 9-cell account capital metrics with real-time stock valuation"""
@@ -54,7 +83,14 @@ def get_account_fund_summary(db: Session) -> dict:
         holding_pnl += pos_pnl
         daily_pnl += pos_daily_pnl
 
-    total_assets = fund.total_assets if (fund.total_assets or 0) > 0 else ((fund.available_cash or 0) + market_value)
+    # Dynamic Real-Time Total Assets = Available Cash + Positive Buy-Order Frozen Cash + Live Stock Market Value
+    # (Negative frozen_amount in Flush represents unsettled T+0 sell receivable already included in available_cash)
+    avail_cash = float(fund.available_cash or 0.0)
+    frozen_amt = float(fund.frozen_amount or 0.0)
+    total_assets = round(avail_cash + max(0.0, frozen_amt) + market_value, 2)
+    if total_assets <= 0 and (fund.total_assets or 0) > 0:
+        total_assets = float(fund.total_assets)
+
     position_ratio = round((market_value / total_assets * 100), 2) if total_assets > 0 else 0.0
     daily_pnl_pct = round((daily_pnl / total_assets * 100), 2) if total_assets > 0 else 0.0
 
@@ -87,12 +123,17 @@ def update_account_funds(payload: AccountFundPayload, db: Session = Depends(get_
         fund = AccountFund()
         db.add(fund)
 
-    fund.total_assets = payload.total_assets
     fund.available_cash = payload.available_cash
     fund.cash_balance = payload.cash_balance if payload.cash_balance is not None else fund.cash_balance
     fund.withdrawable_cash = payload.withdrawable_cash if payload.withdrawable_cash is not None else fund.withdrawable_cash
     fund.frozen_amount = payload.frozen_amount if payload.frozen_amount is not None else fund.frozen_amount
+    if payload.total_assets is not None and payload.total_assets > 0:
+        fund.total_assets = payload.total_assets
     fund.updated_at = bj_now()
 
     db.commit()
-    return {"status": "success", "funds": get_account_fund_summary(db)}
+    summary = get_account_fund_summary(db)
+    # Keep stored total_assets synchronized with reconciled real-time total_assets
+    fund.total_assets = summary["total_assets"]
+    db.commit()
+    return {"status": "success", "funds": summary}

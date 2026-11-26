@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 import axios from 'axios';
 
@@ -25,7 +25,6 @@ import { AIConditionCard } from './AIConditionCard';
 import { BacktestModal } from './BacktestModal';
 
 
-
 const CATEGORY_MAP: Record<StrategyCategory, { label: string; badgeClass: string; icon: string }> = {
 
   SHORT_TERM: { label: '股票短线', badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-800/40', icon: '⚡' },
@@ -41,7 +40,6 @@ const CATEGORY_MAP: Record<StrategyCategory, { label: string; badgeClass: string
 };
 
 
-
 interface TradeReviewTabProps {
   onSelectStock: (symbol: string, meta?: any) => void;
 
@@ -52,9 +50,7 @@ interface TradeReviewTabProps {
 }
 
 
-
 export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, onRefreshAll, onOpenSettings }) => {
-
 
 
   const [trades, setTrades] = useState<TradeRecordItem[]>([]);
@@ -92,7 +88,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   });
 
 
-
   const [isPlannedTrade, setIsPlannedTrade] = useState(true);
 
   const [tradeTag, setTradeTag] = useState('计划内执行');
@@ -100,7 +95,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [memories, setMemories] = useState<AgentMemoryItem[]>([]);
 
   const [isLoading, setIsLoading] = useState(false);
-
 
 
   // Search & Filter states
@@ -114,7 +108,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [endDate, setEndDate] = useState('');
 
 
-
   // Pagination states
 
   const [page, setPage] = useState(1);
@@ -124,11 +117,9 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [totalPages, setTotalPages] = useState(1);
 
 
-
   // Batch Selection
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-
 
 
   // Agent Interactive Chat states
@@ -156,9 +147,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
 
 
-
-
-
   // Edit Trade Record states
 
   const [editingTrade, setEditingTrade] = useState<TradeRecordItem | null>(null);
@@ -178,13 +166,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [isEditReasonModalOpen, setIsEditReasonModalOpen] = useState(false);
 
 
-
-
-
-
-
-
-
   // Modals & Form states
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -192,7 +173,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
-
 
 
   // Master Playbook & Rule Extraction states
@@ -206,7 +186,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [extractArticleTitle, setExtractArticleTitle] = useState('');
 
   const [isExtracting, setIsExtracting] = useState(false);
-
 
 
   // Memory Vault Optimization & Pruning states
@@ -244,7 +223,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [activeOptimizeTab, setActiveOptimizeTab] = useState<'enhanced' | 'recommended' | 'prune' | 'merged' | 'keep'>('enhanced');
 
 
-
   const fetchPlaybooks = async () => {
 
     try {
@@ -260,7 +238,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const handleActivatePlaybook = async (playbookId: string) => {
@@ -280,7 +257,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const handleExtractRulesFromArticle = async (e: React.FormEvent) => {
@@ -326,7 +302,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const handleStartAudit = async () => {
 
     setIsOptimizeModalOpen(true);
@@ -358,7 +333,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       const merges = data.merged_items || [];
 
       setSelectedMergeIndices(merges.map((_: any, idx: number) => idx));
-
 
 
       if (enhanced.length > 0) {
@@ -398,7 +372,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const handleApplyOptimization = async () => {
 
     if (!optimizationPlan) return;
@@ -424,7 +397,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         selectedRecommendedIndices.includes(idx)
 
       );
-
 
 
       const res = await axios.post('/api/v1/ai/agent/memories/apply-optimization', {
@@ -460,7 +432,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   // Form inputs for Trade
 
   const [symbol, setSymbol] = useState('');
@@ -482,7 +453,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [tradeTime, setTradeTime] = useState('');
 
 
-
   // Form input for Memory
 
   const [memContent, setMemContent] = useState('');
@@ -494,7 +464,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'ALL' | StrategyCategory>('ALL');
 
 
-
   // Clipboard import
 
   const [clipboardText, setClipboardText] = useState('');
@@ -502,12 +471,12 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const [parsedItems, setParsedItems] = useState<any[]>([]);
 
 
-
   // Agent Streaming Review
 
   type ScreenerScope = 'ALL' | 'SHORT_TERM' | 'MID_TERM' | 'LONG_TERM_ETF';
 
   const [screenerScope, setScreenerScope] = useState<ScreenerScope>('ALL');
+  const [includeMarketLeaders, setIncludeMarketLeaders] = useState<boolean>(true);
 
   const [isAgentRunning, setIsAgentRunning] = useState(false);
 
@@ -567,7 +536,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   const reportRef = useRef<HTMLDivElement>(null);
 
 
-
   const fetchScreenerStats = async (daysOverride?: number) => {
 
     setIsLoadingScreenerStats(true);
@@ -603,7 +571,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const handleSelectScreenerDays = (d: number) => {
 
     setScreenerDays(d);
@@ -611,7 +578,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     fetchScreenerStats(d);
 
   };
-
 
 
   const handleStartScreenerEvolution = async () => {
@@ -629,7 +595,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }, 100);
 
 
-
     try {
 
       const response = await fetch(`/api/v1/ai/screener/evolve-stream?days=${screenerDays}`, { method: 'POST' });
@@ -637,13 +602,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       if (!response.body) throw new Error('ReadableStream not supported');
 
 
-
       const reader = response.body.getReader();
 
       const decoder = new TextDecoder('utf-8');
 
       let reportText = '';
-
 
 
       while (true) {
@@ -681,7 +644,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const handlePushToWeChat = async (contentToPush?: string, customTitle?: string) => {
@@ -741,11 +703,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
-
-
-
-
   // Handle Start Stock Screener Agent with multi-tier scope and dynamic explore
 
   const handleStartScreenerAgent = async (targetScope?: ScreenerScope, explore: boolean = false) => {
@@ -771,15 +728,13 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }, 100);
 
 
-
     try {
 
       const exploreParam = explore ? `&explore=true&seed=${Date.now()}` : '';
 
-      const response = await fetch(`/api/v1/ai/screener/run-stream?scope=${scopeToUse}${exploreParam}`, { method: 'POST' });
+      const response = await fetch(`/api/v1/ai/screener/run-stream?scope=${scopeToUse}&include_market_leaders=${includeMarketLeaders}${exploreParam}`, { method: 'POST' });
 
       if (!response.body) throw new Error('ReadableStream not supported');
-
 
 
       const reader = response.body.getReader();
@@ -787,7 +742,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       const decoder = new TextDecoder('utf-8');
 
       let reportText = '';
-
 
 
       while (true) {
@@ -827,11 +781,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
-
-
-
-
   const fetchTradeData = async () => {
 
     setIsLoading(true);
@@ -853,7 +802,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       if (startDate) params.start_date = startDate;
 
       if (endDate) params.end_date = endDate;
-
 
 
       const res = await axios.get('/api/v1/trades', { params });
@@ -881,7 +829,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const fetchAgentMemories = async () => {
 
     try {
@@ -897,7 +844,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const fetchLatestReviewReport = async () => {
@@ -921,13 +867,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   useEffect(() => {
 
     fetchTradeData();
 
   }, [page, pageSize, searchTerm, tradeTypeFilter, startDate, endDate]);
-
 
 
   useEffect(() => {
@@ -941,9 +885,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   }, []);
 
 
-
-
-
   // Reset to page 1 when filter/pageSize changes
 
   useEffect(() => {
@@ -951,7 +892,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     setPage(1);
 
   }, [searchTerm, tradeTypeFilter, startDate, endDate, pageSize]);
-
 
 
   // Auto scroll chat to bottom
@@ -967,7 +907,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   }, [chatMessages, isChatModalOpen]);
 
 
-
   // Handle Send Agent Chat Message
 
   const handleSendChatMessage = async (presetText?: string) => {
@@ -975,7 +914,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     const textToSend = presetText || chatInput;
 
     if (!textToSend.trim() || isChatStreaming) return;
-
 
 
     const newMessages = [...chatMessages, { role: 'user' as const, content: textToSend.trim() }];
@@ -987,11 +925,9 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     setIsChatStreaming(true);
 
 
-
     // Append empty assistant message for streaming
 
     setChatMessages((prev) => [...prev, { role: 'assistant', content: '' }]);
-
 
 
     try {
@@ -1011,9 +947,7 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       });
 
 
-
       if (!response.body) throw new Error('ReadableStream not supported');
-
 
 
       const reader = response.body.getReader();
@@ -1021,7 +955,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       const decoder = new TextDecoder('utf-8');
 
       let currentText = '';
-
 
 
       while (true) {
@@ -1033,7 +966,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         const chunk = decoder.decode(value, { stream: true });
 
         currentText += chunk;
-
 
 
         setChatMessages((prev) => {
@@ -1071,15 +1003,9 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
-
-
-
-
   // Selection Logic
 
   const isAllSelected = trades.length > 0 && selectedIds.length === trades.length;
-
 
 
   const toggleSelectAll = () => {
@@ -1097,7 +1023,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const toggleSelectId = (id: number) => {
 
     if (selectedIds.includes(id)) {
@@ -1111,7 +1036,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const handleBatchDeleteTrades = async () => {
@@ -1135,7 +1059,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   const handleClearAllTrades = async () => {
@@ -1163,9 +1086,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
-
-
   const handleResetFilters = () => {
 
     setSearchTerm('');
@@ -1179,7 +1099,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     setSelectedIds([]);
 
   };
-
 
 
   // Open Edit Record Modal
@@ -1225,7 +1144,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   // Save Edited Record
 
   const handleSaveEditedReason = async (e: React.FormEvent) => {
@@ -1241,7 +1159,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         ? (editingTradeTime ? `${editingTradeDate} ${editingTradeTime}` : editingTradeDate)
 
         : undefined;
-
 
 
       await axios.put(`/api/v1/trades/${editingTrade.id}`, {
@@ -1275,11 +1192,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
-
-
-
-
   const handleOpenAddModal = () => {
 
     const now = new Date();
@@ -1303,7 +1215,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     setIsAddModalOpen(true);
 
   };
-
 
 
   // Handle Add Trade
@@ -1367,7 +1278,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   // Handle Delete Trade
 
   const handleDeleteTrade = async (id: number) => {
@@ -1389,13 +1299,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const [isParsing, setIsParsing] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [dedupMode, setDedupMode] = useState<'SKIP' | 'OVERWRITE' | 'ALLOW_ALL'>('SKIP');
-
 
 
   // Handle Clipboard Parse
@@ -1423,7 +1331,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
 
 
   // Handle Direct XLS/CSV File Upload for Trades
@@ -1463,7 +1370,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const handleConfirmImportTrades = async () => {
 
     if (parsedItems.length === 0) return;
@@ -1501,9 +1407,7 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       });
 
 
-
       alert(`导入处理完成！\n• 成功新增：${res.data.count} 笔\n• 自动跳过重复：${res.data.skipped_count} 笔\n• 覆盖已有：${res.data.overwritten_count} 笔`);
-
 
 
       setIsImportModalOpen(false);
@@ -1527,11 +1431,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
-
-
-
-
 
 
   // Handle Add Memory
@@ -1573,7 +1472,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   const handleDeleteMemory = async (id: number) => {
 
     if (!confirm('确定擦除这条 Agent 记忆吗？')) return;
@@ -1593,7 +1491,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   };
 
 
-
   // Trigger Trade Review Agent Stream
 
   const handleStartAgentReview = async () => {
@@ -1605,13 +1502,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     setAgentReportMd('🤖 **Trade Review Agent 诊断与反思复盘中**...\n正在对比大盘行情、领涨主线、个股均线与 K 线摆动指标，并结合记忆库中确立的操盘战法进行诊断...');
 
 
-
     setTimeout(() => {
 
       reportRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
     }, 100);
-
 
 
     try {
@@ -1627,13 +1522,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       if (!response.body) throw new Error('ReadableStream not supported');
 
 
-
       const reader = response.body.getReader();
 
       const decoder = new TextDecoder('utf-8');
 
       let reportText = '';
-
 
 
       while (true) {
@@ -1665,9 +1558,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     }
 
   };
-
-
-
 
 
   return (
@@ -1717,7 +1607,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           {/* Action Button Groups */}
 
           <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center gap-2.5 w-full lg:w-auto">
@@ -1743,7 +1632,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
 
-
               <button
 
                 onClick={() => setIsImportModalOpen(true)}
@@ -1761,7 +1649,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
 
-
               <button
 
                 onClick={handleClearAllTrades}
@@ -1777,7 +1664,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
             </div>
-
 
 
             {/* Group 2: AI Capabilities */}
@@ -1809,7 +1695,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
 
-
               {/* Screener Button with Strategy Scope Selector */}
 
               <div className="flex items-center bg-slate-950/90 p-0.5 rounded-xl border border-slate-800 shadow-sm">
@@ -1839,7 +1724,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </select>
 
 
-
                 <button
 
                   onClick={() => handleStartScreenerAgent(undefined, false)}
@@ -1867,7 +1751,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </button>
 
 
-
                 <button
 
                   onClick={() => handleStartScreenerAgent(undefined, true)}
@@ -1893,6 +1776,23 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
+              <button
+                type="button"
+                onClick={() => setIncludeMarketLeaders((prev) => !prev)}
+                disabled={isScreenerRunning || isAgentRunning}
+                className={`px-2.5 py-2 rounded-xl text-xs font-semibold border shadow-sm transition-all flex items-center space-x-1 ${
+                  includeMarketLeaders
+                    ? 'bg-teal-950/70 text-teal-300 border-teal-500/40 hover:bg-teal-900/60'
+                    : 'bg-slate-900/90 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+                title={
+                  includeMarketLeaders
+                    ? '当前已开启【全市场领涨活水寻猎】：自动融合东财/新浪实时主力净流入龙头与本地自选池，点击可切换为仅扫自选池'
+                    : '当前仅扫描【本地自选与持仓池】：点击可开启全市场领涨龙头动态活水寻猎'
+                }
+              >
+                <span>{includeMarketLeaders ? '🌐 全市场活水+自选' : '📁 仅限本地自选'}</span>
+              </button>
 
               {/* 🔄 策略复盘与自进化 Button */}
 
@@ -1923,7 +1823,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
 
-
               {/* 🎯 策略量化回测与严谨验证 Button */}
 
               <button
@@ -1941,7 +1840,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 <span>🎯 策略量化回测</span>
 
               </button>
-
 
 
               {/* 📊 推选战绩看板 Button */}
@@ -1979,7 +1877,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
 
-
               <button
 
                 onClick={() => setIsChatModalOpen(true)}
@@ -1995,7 +1892,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 <span>教练对话</span>
 
               </button>
-
 
 
               {agentReportMd && (
@@ -2021,7 +1917,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
 
-
         {/* Trade Quantitative Metrics Banner */}
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 mt-5 pt-4 border-t border-slate-800/80">
@@ -2041,7 +1936,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800/60">
 
             <div className="text-[11px] text-slate-400">已实现盈亏 (FIFO)</div>
@@ -2055,7 +1949,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             <div className="text-[10px] text-slate-500 mt-0.5">费用 ¥{stats.total_fees.toLocaleString()}</div>
 
           </div>
-
 
 
           <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800/60">
@@ -2073,7 +1966,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800/60">
 
             <div className="text-[11px] text-slate-400">盈亏比 (P/L Ratio)</div>
@@ -2089,7 +1981,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800/60">
 
             <div className="text-[11px] text-slate-400">单笔期望收益</div>
@@ -2103,7 +1994,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             <div className="text-[10px] text-slate-400 mt-0.5">每笔数学期望收益</div>
 
           </div>
-
 
 
           <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800/60">
@@ -2133,9 +2023,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       </div>
-
-
-
 
 
       {/* Preset Master Strategy Playbooks Banner */}
@@ -2177,7 +2064,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           <button
 
             onClick={() => setIsExtractModalOpen(true)}
@@ -2193,7 +2079,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </button>
 
         </div>
-
 
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
@@ -2247,7 +2132,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <button
 
                 onClick={() => handleActivatePlaybook(pb.id)}
@@ -2279,9 +2163,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       </div>
-
-
-
 
 
       {/* Main Content Grid (Trade Log + Agent Memory Vault) */}
@@ -2361,7 +2242,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           {/* Multi-Criteria Filter Bar */}
 
           <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center gap-3 text-xs">
@@ -2397,7 +2277,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <select
 
               value={tradeTypeFilter}
@@ -2415,7 +2294,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               <option value="SELL">只看卖出 (SELL)</option>
 
             </select>
-
 
 
             <div className="flex items-center space-x-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1">
@@ -2451,7 +2329,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {(searchTerm || tradeTypeFilter !== 'ALL' || startDate || endDate) && (
 
               <button
@@ -2471,7 +2348,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           {/* Batch Delete Action Toolbar */}
 
           {selectedIds.length > 0 && (
@@ -2485,7 +2361,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 已选中 <strong className="text-white text-sm font-mono">{selectedIds.length}</strong> 笔交易记录
 
               </span>
-
 
 
               <div className="flex items-center space-x-2">
@@ -2505,7 +2380,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </button>
 
 
-
                 <button
 
                   onClick={() => setSelectedIds([])}
@@ -2523,7 +2397,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
           )}
-
 
 
           <div className="overflow-x-auto">
@@ -2613,7 +2486,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                       </td>
 
 
-
                       <td className="py-3 px-3 text-center whitespace-nowrap">
 
                         <span className={`inline-block px-2.5 py-0.5 text-xs font-bold rounded-md ${
@@ -2641,7 +2513,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         )}
 
                       </td>
-
 
 
                       <td 
@@ -2761,7 +2632,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           {/* Pagination Controls */}
 
           {stats.total_trades > 0 && (
@@ -2775,7 +2645,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 显示第 <span className="text-slate-200 font-bold">{Math.min((page - 1) * pageSize + 1, stats.total_trades)}</span> - <span className="text-slate-200 font-bold">{Math.min(page * pageSize, stats.total_trades)}</span> 条，共 <span className="text-indigo-400 font-bold">{stats.total_trades.toLocaleString()}</span> 条记录
 
               </div>
-
 
 
               {/* Right pagination buttons & page size selector */}
@@ -2801,7 +2670,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   <option value={100}>100 条/页</option>
 
                 </select>
-
 
 
                 <div className="flex items-center space-x-1">
@@ -2839,13 +2707,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   </button>
 
 
-
                   <span className="px-2 py-1 font-mono text-slate-300 text-[11px]">
 
                     <strong className="text-indigo-400">{page}</strong> / {totalPages}
 
                   </span>
-
 
 
                   <button
@@ -2889,9 +2755,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           )}
 
         </div>
-
-
-
 
 
         {/* Right: Agent Memory Vault (1 col) */}
@@ -2971,13 +2834,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <p className="text-[11px] text-slate-400 mb-2">
 
               包含激活的顶级战法与 AI 从对话/复盘中提炼的记忆。LLM 生成报告时将最高优先级对标：
 
             </p>
-
 
 
             {/* Category Filter Pills */}
@@ -3051,7 +2912,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <div className="space-y-2.5 flex-1 min-h-[460px] max-h-[680px] overflow-y-auto pr-1.5 custom-scrollbar">
 
               {memories.filter((m) => activeCategoryFilter === 'ALL' || (m.category || 'SHORT_TERM') === activeCategoryFilter).length === 0 ? (
@@ -3099,7 +2959,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                             </span>
 
                           </div>
-
 
 
                           <button
@@ -3189,7 +3048,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                           </div>
 
 
-
                           <button
 
                             onClick={() => handleDeleteMemory(m.id)}
@@ -3233,7 +3091,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           <div className="mt-4 bg-purple-950/30 border border-purple-900/40 rounded-xl p-3 text-[11px] text-purple-300">
 
             💡 <strong>记忆进化原理</strong>：Agent 不再依赖单次对话的记忆丧失，数据库持久化积累您的操盘性格，避免“重复犯同样的错误”。
@@ -3243,7 +3100,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       </div>
-
 
 
       {/* Streamed Agent Review Section */}
@@ -3333,7 +3189,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               {(isScreenerRunning || agentReportMd.includes('智能选股') || agentReportMd.includes('Screener') || agentReportMd.includes('分级选股')) && (
 
                 <div className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-slate-800/60 text-[11px]">
@@ -3371,7 +3226,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {isScreenerRunning && (
 
               <div className="bg-slate-950/80 border border-emerald-500/30 rounded-xl p-4 space-y-2.5 shadow-inner my-2">
@@ -3405,7 +3259,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
             )}
-
 
 
             <div className="max-w-none text-sm text-slate-200 leading-relaxed">
@@ -3519,7 +3372,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
           </div>
 
 
-
           {/* Interactive Bottom Actions & Quick Reply Box */}
 
           <div className="pt-4 border-t border-slate-800 space-y-3">
@@ -3561,7 +3413,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </button>
 
 
-
                 <button
 
                   type="button"
@@ -3579,7 +3430,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   <span>🎯 运行智能选股 Agent</span>
 
                 </button>
-
 
 
                 <button
@@ -3601,7 +3451,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   <span>换一批</span>
 
                 </button>
-
 
 
                 <button
@@ -3629,7 +3478,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div className="text-[11px] text-slate-500 font-mono">
 
                 报告已沉淀 · 支持随时回复追问
@@ -3637,7 +3485,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
             </div>
-
 
 
             {/* Inline Quick Chat Reply Box */}
@@ -3731,11 +3578,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
     </div>
 
 
-
-
-
-
-
       {/* Modal 1: Add Single Trade */}
 
       {isAddModalOpen && (
@@ -3779,7 +3621,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </button>
 
             </div>
-
 
 
             <form onSubmit={handleAddTrade} className="space-y-3">
@@ -3831,7 +3672,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">股票/ETF代码 (6位代码)</label>
@@ -3855,7 +3695,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">股票名称 (可选)</label>
@@ -3875,7 +3714,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 />
 
               </div>
-
 
 
               <div className="grid grid-cols-2 gap-3">
@@ -3929,7 +3767,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div className="grid grid-cols-2 gap-3">
 
                 <div>
@@ -3973,7 +3810,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">买卖理由 / 心理心得 (重要: 供 Agent 分析)</label>
@@ -3993,7 +3829,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 />
 
               </div>
-
 
 
               <div>
@@ -4043,7 +3878,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div className="flex items-center space-x-2 pt-1">
 
                 <input
@@ -4069,7 +3903,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <button
 
                 type="submit"
@@ -4089,7 +3922,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       )}
-
 
 
       {/* Modal 2: Import Clipboard Trades */}
@@ -4143,7 +3975,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <textarea
 
               rows={4}
@@ -4157,7 +3988,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-200"
 
             />
-
 
 
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -4183,7 +4013,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </label>
 
 
-
               <button
 
                 onClick={handleParseClipboard}
@@ -4203,7 +4032,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {isParsing && (
 
               <div className="bg-indigo-950/60 border border-indigo-800/50 rounded-xl p-3 text-xs text-indigo-200 flex items-center space-x-2">
@@ -4215,7 +4043,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
             )}
-
 
 
             {isSubmitting && (
@@ -4241,7 +4068,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             )}
 
 
-
             {parsedItems.length > 0 && !isSubmitting && (
 
               <div className="space-y-3 pt-2">
@@ -4251,7 +4077,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   <span className="text-xs font-bold text-slate-300">成功识别 {parsedItems.length} 笔交易：</span>
 
                 </div>
-
 
 
                 <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-xl bg-slate-950 p-2 text-xs space-y-1.5">
@@ -4283,13 +4108,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                       </div>
 
 
-
                       <div className="font-mono text-[11px] text-slate-400 whitespace-nowrap">
 
                         {item.trade_date}
 
                       </div>
-
 
 
                       <div className="font-mono text-right flex-shrink-0">
@@ -4305,7 +4128,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   ))}
 
                 </div>
-
 
 
                 {/* Deduplication Strategy Selector */}
@@ -4335,7 +4157,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </div>
 
 
-
                 <button
 
                   onClick={handleConfirmImportTrades}
@@ -4357,15 +4178,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             )}
 
 
-
-
-
           </div>
 
         </div>
 
       )}
-
 
 
       {/* Modal 3: Add Manual Agent Memory */}
@@ -4419,7 +4236,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <form onSubmit={handleAddMemory} className="space-y-3">
 
               <div>
@@ -4451,7 +4267,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">记忆类型</label>
@@ -4481,7 +4296,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">认知记忆内容 (例如: 习惯在半导体板块重仓做T)</label>
@@ -4505,7 +4319,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <button
 
                 type="submit"
@@ -4525,7 +4338,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       )}
-
 
 
       {/* Modal 4: Edit Trade Record */}
@@ -4579,7 +4391,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <form onSubmit={handleSaveEditedReason} className="space-y-3">
 
               <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-950 px-3 py-2 rounded-xl border border-slate-800">
@@ -4597,7 +4408,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </span>
 
               </div>
-
 
 
               <div>
@@ -4655,7 +4465,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div className="grid grid-cols-2 gap-3">
 
                 <div>
@@ -4703,7 +4512,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div className="grid grid-cols-2 gap-3">
 
                 <div>
@@ -4749,7 +4557,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-400 mb-1">买卖理由与复盘心得 (重要: 供 Agent 复盘分析)</label>
@@ -4769,7 +4576,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 />
 
               </div>
-
 
 
               <div className="flex justify-end space-x-2 pt-2">
@@ -4809,9 +4615,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       )}
-
-
-
 
 
       {/* Modal 5: Agent Interactive Chat Window */}
@@ -4927,7 +4730,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {/* Quick Prompt Chips */}
 
             <div className="px-5 py-2.5 bg-slate-950/40 border-b border-slate-800/80 flex items-center gap-2.5 overflow-x-auto text-xs flex-shrink-0">
@@ -5035,7 +4837,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {/* Chat Messages Body */}
 
             <div className="flex-1 p-5 md:p-6 overflow-y-auto space-y-5 bg-slate-950/30 font-sans">
@@ -5071,7 +4872,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     {msg.role === 'user' ? <User className="w-4 h-4" /> : <Bot className="w-5 h-5" />}
 
                   </div>
-
 
 
                   <div
@@ -5181,11 +4981,9 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               ))}
 
 
-
               <div ref={chatMessagesEndRef} />
 
             </div>
-
 
 
             {/* Input Bar */}
@@ -5223,7 +5021,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 />
 
 
-
                 <button
 
                   type="submit"
@@ -5249,7 +5046,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       )}
-
 
 
       {/* Modal 6: AI Article Rule Extraction */}
@@ -5303,7 +5099,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             <form onSubmit={handleExtractRulesFromArticle} className="space-y-3">
 
               <p className="text-xs text-slate-400 leading-relaxed">
@@ -5311,7 +5106,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 粘贴任意高质量的**游资交易心法、网文心得、大牛招式、或书籍战法**。LLM 大模型将自动提炼出 1-3 条严格的【买点、止损、仓位风控】法则，并直接存入 Agent 最高优先级脑区！
 
               </p>
-
 
 
               <div>
@@ -5335,7 +5129,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               <div>
 
                 <label className="block text-xs text-slate-300 mb-1 font-medium">文章/心得正文内容</label>
@@ -5357,7 +5150,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 />
 
               </div>
-
 
 
               <div className="flex justify-end space-x-2 pt-2">
@@ -5401,7 +5193,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         </div>
 
       )}
-
 
 
       {/* Modal 7: Agent Memory Vault Optimization & Pruning */}
@@ -5487,7 +5278,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {/* Modal Body */}
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4 font-sans bg-slate-950/30">
@@ -5543,7 +5333,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
 
-
                     <div className="flex items-center gap-1.5 flex-wrap flex-shrink-0">
 
                       {(optimizationPlan.enhanced_items?.length ?? 0) > 0 && (
@@ -5589,7 +5378,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   </div>
 
 
-
                   {/* Tabs */}
 
                   <div className="flex items-center space-x-2 border-b border-slate-800 pb-2 overflow-x-auto">
@@ -5623,7 +5411,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     )}
 
 
-
                     {(optimizationPlan.recommended_items?.length ?? 0) > 0 && (
 
                       <button
@@ -5653,7 +5440,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     )}
 
 
-
                     <button
 
                       type="button"
@@ -5677,7 +5463,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                       <span>建议淘汰清理 ({optimizationPlan.prune_items.length})</span>
 
                     </button>
-
 
 
                     <button
@@ -5705,7 +5490,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </button>
 
 
-
                     <button
 
                       type="button"
@@ -5731,7 +5515,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </button>
 
                   </div>
-
 
 
                   {/* Tab: Enhanced Items */}
@@ -5781,7 +5564,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         )}
 
                       </div>
-
 
 
                       <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1 custom-scrollbar">
@@ -5857,7 +5639,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                               </div>
 
 
-
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
 
                                 <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg space-y-1">
@@ -5879,7 +5660,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                               </div>
 
 
-
                               <div className="text-[11px] text-slate-400 flex items-center gap-1.5 pt-0.5">
 
                                 <span className="text-indigo-400 font-bold">💡 优化增益:</span>
@@ -5899,7 +5679,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
                   )}
-
 
 
                   {/* Tab: Recommended Items */}
@@ -5949,7 +5728,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         )}
 
                       </div>
-
 
 
                       <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1 custom-scrollbar">
@@ -6023,7 +5801,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                               </div>
 
 
-
                               <div className="p-3 bg-slate-950/80 border border-emerald-500/30 rounded-lg">
 
                                 <p className="text-xs text-emerald-100 font-medium leading-relaxed">
@@ -6033,7 +5810,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                                 </p>
 
                               </div>
-
 
 
                               <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
@@ -6055,7 +5831,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
                   )}
-
 
 
                   {/* Tab 1: Prune Items */}
@@ -6103,7 +5878,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         )}
 
                       </div>
-
 
 
                       {optimizationPlan.prune_items.length === 0 ? (
@@ -6201,7 +5975,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   )}
 
 
-
                   {/* Tab 2: Merged Items */}
 
                   {activeOptimizeTab === 'merged' && (
@@ -6213,7 +5986,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         AI 智能将分散的同类经验提纯升华，提炼为格式严谨、指标明确的顶级指导战法（将自动覆盖原碎片项）：
 
                       </div>
-
 
 
                       {optimizationPlan.merged_items.length === 0 ? (
@@ -6299,7 +6071,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                                 </div>
 
 
-
                                 <div className="p-3 bg-slate-950/80 border border-amber-500/30 rounded-lg">
 
                                   <p className="text-xs text-amber-100 font-semibold leading-relaxed">
@@ -6309,7 +6080,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                                   </p>
 
                                 </div>
-
 
 
                                 <div className="text-[11px] text-slate-400 flex items-center gap-1">
@@ -6335,7 +6105,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   )}
 
 
-
                   {/* Tab 3: Keep Items */}
 
                   {activeOptimizeTab === 'keep' && (
@@ -6347,7 +6116,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                         以下条目具备严谨的量化选股条件、均线/突破形态或止损纪律，本次瘦身将完整予以保留：
 
                       </div>
-
 
 
                       <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1 custom-scrollbar">
@@ -6407,7 +6175,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
-
             {/* Modal Footer */}
 
             {optimizationPlan && (
@@ -6433,7 +6200,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                   <span className="text-amber-300 font-bold">提炼整合 {selectedMergeIndices.length}条</span>
 
                 </div>
-
 
 
                 <div className="flex items-center space-x-2">
@@ -6497,7 +6263,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       )}
 
 
-
       {/* 🎯 Quantitative Strategy Backtesting Modal */}
 
       {isBacktestModalOpen && (
@@ -6511,7 +6276,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         />
 
       )}
-
 
 
       {/* 🏆 Screener Performance Tracker Modal */}
@@ -6563,7 +6327,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
 
-
               {/* Time Range Selector & Controls */}
 
               <div className="flex items-center space-x-3">
@@ -6613,7 +6376,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                 </div>
 
 
-
                 <button
 
                   type="button"
@@ -6649,7 +6411,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               </div>
 
             </div>
-
 
 
             {/* Modal Body */}
@@ -6751,7 +6512,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
 
-
                     <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
 
                       <div className="text-slate-400 text-xs font-medium">平均最高冲高</div>
@@ -6769,7 +6529,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                       </div>
 
                     </div>
-
 
 
                     <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
@@ -6791,7 +6550,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
 
-
                     <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
 
                       <div className="text-slate-400 text-xs font-medium">全量追踪样本</div>
@@ -6811,7 +6569,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
                   </div>
-
 
 
                   {/* 🧠 Strategy Scorecard & Retention/Pruning Recommendation Panel */}
@@ -6859,7 +6616,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                           </div>
 
                         </div>
-
 
 
                         <div className="flex items-center gap-2 text-xs font-mono shrink-0">
@@ -6941,7 +6697,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
 
-
                     {screenerStats.by_strategy && screenerStats.by_strategy.length > 0 ? (
 
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -7011,7 +6766,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                                 </div>
 
 
-
                                 <div className="grid grid-cols-2 gap-2 text-xs bg-slate-900/60 p-2 rounded-lg border border-slate-800/60 font-mono mb-2">
 
                                   <div>
@@ -7077,13 +6831,11 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                               </div>
 
 
-
                               <div className="text-[10px] text-slate-400 italic bg-slate-900/40 p-1.5 rounded border border-slate-800/40">
 
                                 {s.advice_reason}
 
                               </div>
-
 
 
                               <div className="flex items-center justify-between text-[10px] mt-2 pt-2 border-t border-slate-800/80">
@@ -7139,7 +6891,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     ) : null}
 
                   </div>
-
 
 
                   {/* Filter & Search Bar */}
@@ -7201,7 +6952,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
 
-
                     <div className="relative w-full sm:w-64">
 
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -7241,7 +6991,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                     </div>
 
                   </div>
-
 
 
                   {/* Tracked Records Table */}
@@ -7410,13 +7159,13 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
                                     </span>
 
                                   ) : r.status === 'HIT_STOP_LOSS' ? (
-
                                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-950 text-rose-300 border border-rose-800">
-
                                       🛡️ 纪律止损
-
                                     </span>
-
+                                  ) : r.status === 'CLOSED' ? (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+                                      ⏹️ 到期结案
+                                    </span>
                                   ) : (
 
                                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-950 text-sky-300 border border-sky-800">
@@ -7479,7 +7228,6 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
               )}
 
             </div>
-
 
 
             {/* Modal Footer */}
@@ -7549,6 +7297,5 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
   );
 
 };
-
 
 

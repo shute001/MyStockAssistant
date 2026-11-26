@@ -225,11 +225,33 @@ class ConditionEngine:
             }
 
     @classmethod
-    async def evaluate_all_conditions(cls, db: Session) -> List[AlertNotification]:
+    def is_late_session_confirm_window(cls, now: Optional[datetime.datetime] = None) -> bool:
+        """
+        Check whether current Beijing time is inside the late-session closing confirmation window (>= 14:45).
+        - On an open trading day before 14:45 (00:00 ~ 14:44:59): returns False to block intraday fake-out wicks.
+        - On an open trading day at/after 14:45 (14:45 ~ 15:05 live late session, or post-close settled check): returns True.
+        - On non-trading days (settled daily bar): returns True for manual check-now inspection.
+        """
+        eval_dt = now or bj_now()
+        if MarketDataService.is_trading_day(eval_dt.date()):
+            if eval_dt.hour < 14 or (eval_dt.hour == 14 and eval_dt.minute < 45):
+                return False
+            return True
+        return True
+
+    @classmethod
+    async def evaluate_all_conditions(
+        cls,
+        db: Session,
+        now_override: Optional[datetime.datetime] = None,
+    ) -> List[AlertNotification]:
         """
         Scan all active and untriggered conditions, evaluate against real-time quotes and indicators,
         create AlertNotification records, and fire WeChat pushes if configured.
+        Respects trigger_mode == 'LATE_SESSION' (14:45尾盘确认) for MA/MACD conditions to filter intraday whipsaws.
         """
+        eval_now = now_override or bj_now()
+        in_late_confirm = cls.is_late_session_confirm_window(eval_now)
         active_conditions = (
             db.query(PositionCondition)
             .filter(
@@ -271,6 +293,10 @@ class ConditionEngine:
                 continue
 
             c_type = cond.condition_type.upper()
+            t_mode = (getattr(cond, "trigger_mode", None) or "INTRADAY").upper()
+            if t_mode == "LATE_SESSION" and not in_late_confirm:
+                # Defer MA/MACD closing-confirmation rules until 14:45 to avoid morning/midday shakeout wicks
+                continue
             is_buy_condition = c_type in ("BUY_PRICE_REACHED", "TARGET_BUY_PRICE")
 
             # Only calculate cost & profit ratio for actual held positions under sell/risk-control conditions
@@ -411,8 +437,10 @@ class ConditionEngine:
                         reason = f"自持仓期间最高价 ¥{max_price:.2f} 回撤达 {drawdown:.2f}% (容忍阈值: {trail_pct:.1f}%)，建议止盈离场"
 
             if is_hit:
+                if t_mode == "LATE_SESSION":
+                    reason = f"{reason} 【🛡️尾盘14:45收盘前确认有效，已过滤盘中洗盘毛刺】"
                 cond.is_triggered = True
-                cond.triggered_at = bj_now()
+                cond.triggered_at = eval_now
                 cond.trigger_reason = reason
 
                 alert = AlertNotification(
@@ -531,6 +559,46 @@ class ConditionEngine:
         # 3. Dynamic MA period
         ma_period = 20
         ma_val = ma20 if ma20 > 0 else (ma10 if ma10 > 0 else ma5)
+        ma_note_str = f"尾盘14:45确认有效跌破 MA{ma_period} 生命线 (¥{ma_val:.2f}) 纪律离场，防盘中假摔洗盘"
+
+        suggested_list = [
+            {
+                "condition_type": "STOP_LOSS",
+                "condition_label": f"🛑 硬止损防线 (¥{suggested_stop_loss:.2f})",
+                "target_value": suggested_stop_loss,
+                "trigger_mode": "INTRADAY",
+                "strategy_note": stop_loss_note,
+                "notify_wechat": True,
+                "notify_popup": True,
+            },
+            {
+                "condition_type": "MA_CROSS_BELOW",
+                "condition_label": f"🛡️ 跌破MA{ma_period}生命线 (尾盘14:45确认)",
+                "ma_period": ma_period,
+                "trigger_mode": "LATE_SESSION",
+                "strategy_note": ma_note_str,
+                "notify_wechat": True,
+                "notify_popup": True,
+            },
+            {
+                "condition_type": "TARGET_PROFIT",
+                "condition_label": f"🎯 波段目标止盈 (¥{suggested_target_profit:.2f})",
+                "target_value": suggested_target_profit,
+                "trigger_mode": "INTRADAY",
+                "strategy_note": target_profit_note,
+                "notify_wechat": True,
+                "notify_popup": True,
+            },
+            {
+                "condition_type": "TRAILING_STOP",
+                "condition_label": "🧭 最高点回撤 6% 移动止盈",
+                "trail_percent": 6.0,
+                "trigger_mode": "INTRADAY",
+                "strategy_note": "自持仓期间最高点回撤 6% 动态锁定利润",
+                "notify_wechat": True,
+                "notify_popup": True,
+            },
+        ]
 
         return {
             "symbol": symbol,
@@ -545,8 +613,9 @@ class ConditionEngine:
             "target_profit_note": target_profit_note,
             "suggested_ma_period": ma_period,
             "ma_value": ma_val,
-            "ma_note": f"跌破 MA{ma_period} 生命线 (¥{ma_val:.2f}) 止损",
+            "ma_note": ma_note_str,
             "suggested_trailing_stop": 6.0,
             "trailing_stop_note": "自持仓期间最高点回撤 6% 移动止盈",
-            "macd_status": indicators.get("macd_status", "观望")
+            "macd_status": indicators.get("macd_status", "观望"),
+            "suggested_conditions": suggested_list,
         }

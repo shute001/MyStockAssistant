@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from pydantic import BaseModel
 
-from database import get_db, TradeRecord, Position, Stock, bj_now
+from database import get_db, TradeRecord, Position, PositionCondition, Stock, bj_now
 from services.market_data import MarketDataService
 
 
@@ -342,32 +342,47 @@ def create_trade_record(payload: TradeCreatePayload, db: Session = Depends(get_d
     db.commit()
     db.refresh(trade)
 
-    # Optionally Sync to Position table
+    # Optionally Sync to Position table & AccountFund available_cash
     if payload.sync_to_position:
+        from routers.account import adjust_account_cash_on_trade
+
         pos = db.query(Position).filter(Position.symbol == symbol).first()
+        trade_fee = float(payload.fee or 0.0)
         if payload.trade_type.upper() == "BUY":
             if pos:
-                # Weighted average cost price
-                new_total_vol = pos.current_volume + payload.volume
+                prev_vol = max(0, int(pos.current_volume or 0))
+                new_total_vol = prev_vol + payload.volume
                 if new_total_vol > 0:
-                    new_cost = ((pos.cost_price * pos.current_volume) + (payload.price * payload.volume)) / new_total_vol
+                    new_cost = ((pos.cost_price * prev_vol) + (payload.price * payload.volume) + trade_fee) / new_total_vol
                     pos.cost_price = round(new_cost, 3)
                     pos.current_volume = new_total_vol
+                    if pos.strategy_tag == "历史清仓":
+                        pos.strategy_tag = "建仓买入"
             else:
+                unit_cost = round((amount + trade_fee) / payload.volume, 3) if payload.volume > 0 else payload.price
                 pos = Position(
                     symbol=symbol,
-                    cost_price=payload.price,
+                    cost_price=unit_cost,
                     current_volume=payload.volume,
                     strategy_tag="建仓买入"
                 )
                 db.add(pos)
         elif payload.trade_type.upper() == "SELL":
             if pos:
-                new_vol = max(0, pos.current_volume - payload.volume)
+                new_vol = max(0, int(pos.current_volume or 0) - payload.volume)
+                pos.current_volume = new_vol
                 if new_vol == 0:
-                    db.delete(pos)
-                else:
-                    pos.current_volume = new_vol
+                    # Archive as cleared position instead of deleting row, preserving CLEARED history
+                    pos.strategy_tag = "历史清仓"
+                    # Automatically deactivate untriggered sell/stop-loss conditions on cleared stock
+                    db.query(PositionCondition).filter(
+                        PositionCondition.symbol == symbol,
+                        PositionCondition.is_active == True,
+                        PositionCondition.is_triggered == False,
+                        ~PositionCondition.condition_type.in_(["BUY_PRICE_REACHED", "TARGET_BUY_PRICE"]),
+                    ).update({"is_active": False}, synchronize_session=False)
+
+        adjust_account_cash_on_trade(db, payload.trade_type.upper(), amount, trade_fee)
         db.commit()
 
     return {"status": "success", "trade_id": trade.id, "symbol": symbol, "name": stock_name}

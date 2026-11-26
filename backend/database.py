@@ -1,6 +1,6 @@
 import datetime
 
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Text, Boolean, ForeignKey, UniqueConstraint
+from sqlalchemy import create_engine, event, Column, Integer, String, Float, DateTime, Text, Boolean, ForeignKey, UniqueConstraint
 
 from sqlalchemy.ext.declarative import declarative_base
 
@@ -14,13 +14,25 @@ engine = create_engine(
 
     settings.DATABASE_URL, 
 
-    connect_args={"check_same_thread": False} if "sqlite" in settings.DATABASE_URL else {}
+    connect_args={"check_same_thread": False, "timeout": 15} if "sqlite" in settings.DATABASE_URL else {}
 
 )
 
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+if "sqlite" in settings.DATABASE_URL:
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_wal_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA synchronous=NORMAL;")
+            cursor.execute("PRAGMA busy_timeout=15000;")
+            cursor.execute("PRAGMA cache_size=-32000;")
+        finally:
+            cursor.close()
 
 Base = declarative_base()
 
@@ -391,6 +403,7 @@ class PositionCondition(Base):
     trigger_reason = Column(Text, nullable=True)
 
     strategy_note = Column(Text, nullable=True)
+    trigger_mode = Column(String(20), default="INTRADAY")  # INTRADAY | LATE_SESSION (14:45尾盘确认防洗盘)
     require_ai_recheck = Column(Boolean, default=False)
     ai_recheck_result = Column(String(50), nullable=True)  # CONFIRMED_BUY, AVERTED, PENDING
     ai_recheck_reason = Column(Text, nullable=True)
@@ -661,6 +674,7 @@ def init_db():
         "ALTER TABLE position_conditions ADD COLUMN require_ai_recheck BOOLEAN DEFAULT 0;",
         "ALTER TABLE position_conditions ADD COLUMN ai_recheck_result VARCHAR(50);",
         "ALTER TABLE position_conditions ADD COLUMN ai_recheck_reason TEXT;",
+        "ALTER TABLE position_conditions ADD COLUMN trigger_mode VARCHAR(20) DEFAULT 'INTRADAY';",
     ]
     for _sql in _position_conditions_migrations:
         try:
@@ -748,23 +762,33 @@ def init_db():
 
                 default_weights = [
 
-                    StrategyWeightRecord(strategy_id="SHORT_DIVERGENCE", strategy_name="主线分歧低吸战法", tier="SHORT_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
+                    StrategyWeightRecord(strategy_id="LEADER_DIVERGENCE_DIP", strategy_name="持续主线核心分歧低吸战法", tier="SHORT_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
 
-                    StrategyWeightRecord(strategy_id="BREAKTHROUGH_VCP", strategy_name="突破回踩VCP战法", tier="SHORT_TERM", weight=60, win_rate=50.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
+                    StrategyWeightRecord(strategy_id="SEPA_PIVOT_BREAKOUT", strategy_name="VCP/欧奈尔枢轴突破战法", tier="SHORT_TERM", weight=60, win_rate=50.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
 
-                    StrategyWeightRecord(strategy_id="MID_MA20_TREND", strategy_name="中线MA20生命线趋势", tier="MID_TERM", weight=70, win_rate=60.0, total_samples=0, is_active=True, fuse_reason="主推核心趋势"),
+                    StrategyWeightRecord(strategy_id="MA_TREND_PULLBACK", strategy_name="均线多头趋势回踩战法", tier="MID_TERM", weight=70, win_rate=60.0, total_samples=0, is_active=True, fuse_reason="主推核心趋势"),
 
-                    StrategyWeightRecord(strategy_id="WEEKLY_MA5_KDJ", strategy_name="周线MA5+KDJ低位金叉", tier="MID_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
+                    StrategyWeightRecord(strategy_id="MID_TERM_KDJ21_WEEKLY_MA5", strategy_name="周线MA5+KDJ(21)低位金叉波段战法", tier="MID_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
 
-                    StrategyWeightRecord(strategy_id="ETF_GRID", strategy_name="宽基/红利ETF底仓网格", tier="LONG_TERM_ETF", weight=80, win_rate=70.0, total_samples=0, is_active=True, fuse_reason="高胜率防守底仓"),
+                    StrategyWeightRecord(strategy_id="TREND_SURFING_MOMENTUM", strategy_name="均线推土机顺势慢牛战法", tier="MID_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
 
-                    StrategyWeightRecord(strategy_id="DIVIDEND_VALUE", strategy_name="高股息红利价值重估", tier="LONG_TERM_ETF", weight=75, win_rate=65.0, total_samples=0, is_active=True, fuse_reason="防御性价值底仓")
+                    StrategyWeightRecord(strategy_id="WEEKLY_VOLUME_PULLBACK_MA20", strategy_name="周线倍量回测10/20周线战法", tier="MID_TERM", weight=65, win_rate=55.0, total_samples=0, is_active=True, fuse_reason="基准稳健"),
+
+                    StrategyWeightRecord(strategy_id="ETF_GRID_DYNAMIC", strategy_name="宽基/行业ETF动态网格战法", tier="LONG_TERM_ETF", weight=80, win_rate=70.0, total_samples=0, is_active=True, fuse_reason="高胜率防守底仓"),
+
+                    StrategyWeightRecord(strategy_id="HIGH_DIVIDEND_DEFENSE", strategy_name="PB-ROE高股息防御战法", tier="LONG_TERM_ETF", weight=75, win_rate=65.0, total_samples=0, is_active=True, fuse_reason="防御性价值底仓")
 
                 ]
 
                 db.add_all(default_weights)
 
                 db.commit()
+
+            else:
+
+                from services.screener_tracker import ScreenerTrackerService
+
+                ScreenerTrackerService.migrate_legacy_strategy_weights(db)
 
         finally:
 

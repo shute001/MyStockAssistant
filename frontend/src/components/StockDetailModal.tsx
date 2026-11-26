@@ -1504,9 +1504,10 @@ export const StockDetailModal: React.FC<StockDetailModalProps> = ({
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   activeStrategy.recommendStatus === 'HIT_TARGET' ? 'bg-teal-950 text-teal-300 border border-teal-700' :
                   activeStrategy.recommendStatus === 'HIT_STOP_LOSS' ? 'bg-rose-950 text-rose-300 border border-rose-700' :
+                  activeStrategy.recommendStatus === 'CLOSED' ? 'bg-slate-800 text-slate-300 border border-slate-700' :
                   'bg-sky-950 text-sky-300 border border-sky-800'
                 }`}>
-                  {activeStrategy.recommendStatus === 'HIT_TARGET' ? '🏆 达成止盈' : activeStrategy.recommendStatus === 'HIT_STOP_LOSS' ? '🛡️ 达成止损' : '⏳ 跟踪中'}
+                  {activeStrategy.recommendStatus === 'HIT_TARGET' ? '🏆 达成止盈' : activeStrategy.recommendStatus === 'HIT_STOP_LOSS' ? '🛡️ 达成止损' : activeStrategy.recommendStatus === 'CLOSED' ? '⏹️ 到期结案' : '⏳ 跟踪中'}
                 </span>
               )}
             </div>

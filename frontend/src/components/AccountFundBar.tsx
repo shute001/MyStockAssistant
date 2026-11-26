@@ -80,7 +80,6 @@ export const AccountFundBar: React.FC<AccountFundBarProps> = ({ onRefreshParent 
     setSaving(true);
     try {
       const res = await axios.post('/api/v1/account/funds', {
-        total_assets: parseFloat(editTotalAssets) || 0,
         available_cash: parseFloat(editAvailableCash) || 0,
         cash_balance: parseFloat(editCashBalance) || 0,
         withdrawable_cash: parseFloat(editWithdrawableCash) || 0,
@@ -272,15 +271,13 @@ export const AccountFundBar: React.FC<AccountFundBarProps> = ({ onRefreshParent 
             <form onSubmit={handleSaveFunds} className="space-y-3 font-sans">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">总资产 (元)</label>
+                  <label className="block text-xs text-slate-400 mb-1">实时联动总资产 (自动核算)</label>
                   <input
-                    type="number"
-                    step="0.01"
-                    placeholder="195305.74"
-                    value={editTotalAssets}
-                    onChange={(e) => setEditTotalAssets(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 font-mono focus:border-indigo-500 focus:outline-none"
-                    required
+                    type="text"
+                    readOnly
+                    value={`¥${formatMoney((parseFloat(editAvailableCash) || 0) + Math.max(0, parseFloat(editFrozenAmount) || 0) + (funds.market_value || 0))}`}
+                    className="w-full bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-indigo-300 font-mono cursor-not-allowed"
+                    title="总资产 = 可用金额 + 买入挂单冻结 + 实时持仓股票市值"
                   />
                 </div>
                 <div>
@@ -340,7 +337,7 @@ export const AccountFundBar: React.FC<AccountFundBarProps> = ({ onRefreshParent 
                   <span>自动化联动说明：</span>
                 </div>
                 <p>
-                  股票市值 (¥{formatMoney(funds.market_value)}) 与持仓盈亏 (¥{formatMoney(funds.holding_pnl)}) 会根据您在“我的持仓”列表中的股票自动抓取最新行情实时精准计算。
+                  总资产与仓位比例已实现全动态联动：总资产 = 可用金额 + 股票实时市值 (¥{formatMoney(funds.market_value)})；录入实盘买卖交易时会自动增减可用金额并归档清仓记录。
                 </p>
               </div>
 

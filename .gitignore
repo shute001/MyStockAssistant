@@ -4,10 +4,18 @@
 *.sqlite3
 stock_assistant.db
 backend/stock_assistant.db
+backend/trading_calendar_cache.json
 *.xls
 *.xlsx
 *.csv
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
 trade.xls
+当前持仓*
+历史持仓*
+交割单*
 
 # Environment variables & secrets
 .env

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Plus, Upload, Trash2, Clipboard, FileText, Check, FolderPlus, Edit3, Layers, ArrowUpDown, ArrowUp, ArrowDown, MoveRight, AlertTriangle, Archive, X, Tag, PlusCircle, BookmarkCheck, Target, ShieldAlert, Bell, Search } from 'lucide-react';
-import { PositionItem, WatchlistItem } from '../types';
+import { PositionItem, WatchlistItem, PortfolioRiskReport } from '../types';
 import { AccountFundBar } from './AccountFundBar';
 import { StopLossModal } from './StopLossModal';
 
@@ -50,6 +50,29 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
   const [activeTab, setActiveTab] = useState<'position' | 'cleared' | 'watchlist'>('position');
   const [clearedPositions, setClearedPositions] = useState<PositionItem[]>([]);
   const [selectedStopLossPosition, setSelectedStopLossPosition] = useState<PositionItem | null>(null);
+  const [riskReport, setRiskReport] = useState<PortfolioRiskReport | null>(null);
+  const [isRiskPanelOpen, setIsRiskPanelOpen] = useState<boolean>(false);
+  const [isLoadingRisk, setIsLoadingRisk] = useState<boolean>(false);
+
+  const fetchPortfolioRisk = async () => {
+    setIsLoadingRisk(true);
+    try {
+      const res = await axios.get('/api/v1/stocks/portfolio/risk-analysis');
+      setRiskReport(res.data);
+    } catch (err) {
+      console.error('Failed to fetch portfolio risk analysis:', err);
+    } finally {
+      setIsLoadingRisk(false);
+    }
+  };
+
+  useEffect(() => {
+    if (positions.length > 0) {
+      fetchPortfolioRisk();
+    } else {
+      setRiskReport(null);
+    }
+  }, [positions.length]);
 
 
   useEffect(() => {
@@ -760,6 +783,188 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
     <div className="space-y-6">
       {/* Account Fund Metrics Bar */}
       <AccountFundBar onRefreshParent={onRefresh} />
+
+      {/* P2-2: Portfolio Correlation Matrix & Sector Exposure Risk Banner */}
+      {activeTab === 'position' && riskReport && riskReport.holding_count > 0 && (
+        <div className="surface-card rounded-2xl border border-slate-800/90 overflow-hidden shadow-lg">
+          <div
+            onClick={() => setIsRiskPanelOpen((prev) => !prev)}
+            className="px-4 py-3 bg-slate-900/70 hover:bg-slate-900/95 cursor-pointer transition-colors flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className={`p-1.5 rounded-lg border ${
+                riskReport.risk_level === 'HIGH'
+                  ? 'bg-rose-950/80 border-rose-700/60 text-rose-400'
+                  : riskReport.risk_level === 'MEDIUM'
+                  ? 'bg-amber-950/80 border-amber-700/60 text-amber-400'
+                  : 'bg-emerald-950/80 border-emerald-700/60 text-emerald-400'
+              }`}>
+                <ShieldAlert className="w-4 h-4" />
+              </div>
+              <span className="font-bold text-xs sm:text-sm text-slate-100">
+                组合相关性与行业暴露风控体检
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                riskReport.risk_level === 'HIGH'
+                  ? 'bg-rose-950/90 text-rose-300 border-rose-700/60'
+                  : riskReport.risk_level === 'MEDIUM'
+                  ? 'bg-amber-950/90 text-amber-300 border-amber-700/60'
+                  : 'bg-emerald-950/90 text-emerald-300 border-emerald-700/60'
+              }`}>
+                {riskReport.risk_label}
+              </span>
+              {riskReport.warnings.length > 0 && (
+                <span className="text-[11px] text-amber-300/90 hidden lg:inline truncate max-w-md">
+                  ⚠️ {riskReport.warnings[0]}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 text-xs font-mono">
+              <span className="text-slate-400">
+                沪深300 Beta: <strong className="text-indigo-300">{riskReport.portfolio_beta.toFixed(2)}</strong>
+              </span>
+              <span className="text-slate-400 hidden sm:inline">
+                95%单日VaR: <strong className="text-rose-300">¥{Math.round(riskReport.var_95_1d_amount).toLocaleString()} ({riskReport.var_95_1d_pct}%)</strong>
+              </span>
+              <span className="text-slate-400">
+                止损覆盖: <strong className={riskReport.stop_loss_coverage.coverage_pct >= 80 ? 'text-emerald-400' : 'text-amber-400'}>
+                  {riskReport.stop_loss_coverage.protected_count}/{riskReport.stop_loss_coverage.total_count}
+                </strong>
+              </span>
+              <span className="text-[11px] text-indigo-400 font-sans font-semibold">
+                {isRiskPanelOpen ? '收起 ▲' : '展开矩阵 ▼'}
+              </span>
+            </div>
+          </div>
+
+          {isRiskPanelOpen && (
+            <div className="p-4 bg-slate-950/60 border-t border-slate-800/80 space-y-4 text-xs">
+              {/* Warnings List */}
+              {riskReport.warnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/50 space-y-1.5">
+                  {riskReport.warnings.map((w, idx) => (
+                    <div key={idx} className="flex items-start gap-2 text-amber-200/95 text-[11px]">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Left: Sector Exposure Bars + Unprotected Positions */}
+                <div className="space-y-3 bg-slate-900/60 border border-slate-800 rounded-xl p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-200">📊 行业/赛道持仓暴露分布 (占总资产%)</span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      年化波动率 {riskReport.annual_volatility_pct}% | HHI {riskReport.hhi_index}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {riskReport.sector_exposures.map((sec) => (
+                      <div key={sec.sector} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-200 font-medium truncate pr-2" title={sec.stocks.join('、')}>
+                            {sec.sector} <span className="text-slate-500">({sec.count}只: {sec.stocks.slice(0, 2).join('、')})</span>
+                          </span>
+                          <span className={`font-mono font-bold ${sec.is_overweight ? 'text-rose-400' : 'text-indigo-300'}`}>
+                            {sec.weight_in_assets_pct}% <span className="text-[10px] text-slate-500">(占持仓{sec.weight_in_holdings_pct}%)</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${sec.is_overweight ? 'bg-rose-500' : 'bg-indigo-500'}`}
+                            style={{ width: `${Math.min(100, sec.weight_in_assets_pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {riskReport.stop_loss_coverage.unprotected_positions.length > 0 && (
+                    <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-slate-400">未设止损标的（点击即刻补齐）：</span>
+                      {riskReport.stop_loss_coverage.unprotected_positions.map((u) => {
+                        const targetPos = positions.find((p) => p.symbol === u.symbol);
+                        return (
+                          <button
+                            key={u.symbol}
+                            type="button"
+                            onClick={() => targetPos && setSelectedStopLossPosition(targetPos)}
+                            className="px-2 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-700/50 text-rose-300 text-[11px] transition-colors"
+                          >
+                            + {u.name}({u.weight_in_assets_pct}%)
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: 60-Day Return Pairwise Correlation Matrix */}
+                <div className="space-y-2.5 bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 overflow-x-auto">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-200">🔗 近60交易日收益率相关性矩阵 (防假分散)</span>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); fetchPortfolioRisk(); }}
+                      disabled={isLoadingRisk}
+                      className="text-[11px] text-indigo-400 hover:text-indigo-300"
+                    >
+                      {isLoadingRisk ? '测算中...' : '刷新测算'}
+                    </button>
+                  </div>
+                  {riskReport.correlation_matrix.symbols.length <= 1 ? (
+                    <div className="py-6 text-center text-slate-500 text-[11px]">
+                      当前仅持有 1 只标的，持有 ≥ 2 只标的时自动展示跨标的涨跌相关系数矩阵
+                    </div>
+                  ) : (
+                    <table className="w-full text-[10px] font-mono border-collapse">
+                      <thead>
+                        <tr>
+                          <th className="p-1 text-left text-slate-500 font-sans">标的</th>
+                          {riskReport.correlation_matrix.names.slice(0, 8).map((nm, i) => (
+                            <th key={i} className="p-1 text-center text-slate-400 font-sans truncate max-w-[56px]" title={nm}>
+                              {nm.slice(0, 4)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {riskReport.correlation_matrix.matrix.slice(0, 8).map((row, rIdx) => (
+                          <tr key={rIdx} className="border-t border-slate-800/50">
+                            <td className="p-1 text-slate-300 font-sans font-medium truncate max-w-[68px]" title={riskReport.correlation_matrix.names[rIdx]}>
+                              {riskReport.correlation_matrix.names[rIdx]?.slice(0, 4)}
+                            </td>
+                            {row.slice(0, 8).map((val, cIdx) => {
+                              const isDiag = rIdx === cIdx;
+                              const cellCls = isDiag
+                                ? 'text-slate-500 bg-slate-950/60'
+                                : val >= 0.7
+                                ? 'text-rose-200 bg-rose-900/60 font-bold'
+                                : val >= 0.45
+                                ? 'text-amber-200 bg-amber-950/50'
+                                : val <= -0.15
+                                ? 'text-emerald-300 bg-emerald-950/50'
+                                : 'text-slate-300';
+                              return (
+                                <td key={cIdx} className={`p-1 text-center rounded ${cellCls}`}>
+                                  {val.toFixed(2)}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Primary Tab Switcher & Quick Import Banner */}
       <div className="surface-card rounded-2xl p-4 flex flex-col md:flex-row items-center justify-between gap-4">
@@ -2006,6 +2211,7 @@ export const PortfolioManager: React.FC<PortfolioManagerProps> = ({
           onClose={() => setSelectedStopLossPosition(null)}
           onConditionsUpdated={() => {
             onRefresh();
+            fetchPortfolioRisk();
           }}
         />
       )}

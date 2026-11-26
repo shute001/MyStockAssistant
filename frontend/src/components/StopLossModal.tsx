@@ -33,6 +33,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
   const [trailPercent, setTrailPercent] = useState<string>('5.0');
   const [conditionLabel, setConditionLabel] = useState<string>('');
   const [strategyNote, setStrategyNote] = useState<string>('');
+  const [triggerMode, setTriggerMode] = useState<'INTRADAY' | 'LATE_SESSION'>('INTRADAY');
   const [notifyWechat, setNotifyWechat] = useState<boolean>(true);
   const [notifyPopup, setNotifyPopup] = useState<boolean>(true);
 
@@ -115,6 +116,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
         targetVal = p;
       }
 
+      const isIndicatorRule = selectedType.startsWith('MA_') || selectedType.startsWith('MACD_');
       await axios.post('/api/v1/stocks/conditions', {
         symbol: position.symbol,
         name: position.name,
@@ -123,6 +125,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
         target_value: targetVal,
         ma_period: selectedType.startsWith('MA_') ? maPeriod : undefined,
         trail_percent: selectedType === 'TRAILING_STOP' ? parseFloat(trailPercent) || 5.0 : undefined,
+        trigger_mode: isIndicatorRule ? triggerMode : 'INTRADAY',
         notify_wechat: notifyWechat,
         notify_popup: notifyPopup,
         strategy_note: strategyNote || undefined
@@ -425,6 +428,11 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
                                 已暂停
                               </span>
                             )}
+                            {cond.trigger_mode === 'LATE_SESSION' && (
+                              <span className="px-1.5 py-0.5 text-[9px] bg-amber-950/80 text-amber-300 border border-amber-700/50 rounded font-semibold" title="仅在交易日 14:45 收盘前确认破位有效才触发，自动过滤早盘/盘中洗盘假摔毛刺">
+                                🛡️ 尾盘14:45确认
+                              </span>
+                            )}
                             {cond.notify_wechat && (
                               <span className="px-1.5 py-0.5 text-[9px] bg-emerald-950/70 text-emerald-300 border border-emerald-800/40 rounded">
                                 微信推送
@@ -495,7 +503,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('STOP_LOSS'); setConditionLabel('🛑 目标价止损'); }}
+                    onClick={() => { setSelectedType('STOP_LOSS'); setConditionLabel('🛑 目标价止损'); setTriggerMode('INTRADAY'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'STOP_LOSS'
                         ? 'bg-red-950/80 border-red-500 text-red-200'
@@ -511,7 +519,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('TARGET_PROFIT'); setConditionLabel('🎯 目标价止盈'); }}
+                    onClick={() => { setSelectedType('TARGET_PROFIT'); setConditionLabel('🎯 目标价止盈'); setTriggerMode('INTRADAY'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'TARGET_PROFIT'
                         ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200'
@@ -527,7 +535,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('MA_CROSS_BELOW'); setConditionLabel('📉 跌破20日均线防守'); setMaPeriod(20); }}
+                    onClick={() => { setSelectedType('MA_CROSS_BELOW'); setConditionLabel('📉 跌破20日均线防守'); setMaPeriod(20); setTriggerMode('LATE_SESSION'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'MA_CROSS_BELOW'
                         ? 'bg-amber-950/80 border-amber-500 text-amber-200'
@@ -543,7 +551,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('MA_CROSS_ABOVE'); setConditionLabel('🚀 突破均线止盈'); setMaPeriod(20); }}
+                    onClick={() => { setSelectedType('MA_CROSS_ABOVE'); setConditionLabel('🚀 突破均线止盈'); setMaPeriod(20); setTriggerMode('LATE_SESSION'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'MA_CROSS_ABOVE'
                         ? 'bg-indigo-950/80 border-indigo-500 text-indigo-200'
@@ -559,7 +567,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('MACD_DEATH_CROSS'); setConditionLabel('⚡ MACD死叉离场'); }}
+                    onClick={() => { setSelectedType('MACD_DEATH_CROSS'); setConditionLabel('⚡ MACD死叉离场'); setTriggerMode('LATE_SESSION'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'MACD_DEATH_CROSS'
                         ? 'bg-rose-950/80 border-rose-500 text-rose-200'
@@ -575,7 +583,7 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => { setSelectedType('TRAILING_STOP'); setConditionLabel('🛡️ 移动最高价回撤止盈'); setTrailPercent('5.0'); }}
+                    onClick={() => { setSelectedType('TRAILING_STOP'); setConditionLabel('🛡️ 移动最高价回撤止盈'); setTrailPercent('5.0'); setTriggerMode('INTRADAY'); }}
                     className={`p-2.5 rounded-xl border text-left text-xs transition-all flex flex-col space-y-1 ${
                       selectedType === 'TRAILING_STOP'
                         ? 'bg-purple-950/80 border-purple-500 text-purple-200'
@@ -686,6 +694,45 @@ export const StopLossModal: React.FC<StopLossModalProps> = ({
                     placeholder="如 5.0 表示回撤 5% 止盈"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
                   />
+                </div>
+              )}
+
+              {(selectedType.startsWith('MA_') || selectedType.startsWith('MACD_')) && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">触发确认时机（防主力盘中洗盘假破位）：</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTriggerMode('LATE_SESSION')}
+                      className={`p-2.5 rounded-xl border text-left text-xs transition-all ${
+                        triggerMode === 'LATE_SESSION'
+                          ? 'bg-amber-950/70 border-amber-500 text-amber-200 shadow-sm'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center justify-between">
+                        <span>🛡️ 尾盘 14:45 确认触发</span>
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">推荐</span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        过滤早盘/盘中洗盘下影线假摔，仅在 14:45 收盘定型前仍破位才报警
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTriggerMode('INTRADAY')}
+                      className={`p-2.5 rounded-xl border text-left text-xs transition-all ${
+                        triggerMode === 'INTRADAY'
+                          ? 'bg-indigo-950/70 border-indigo-500 text-indigo-200 shadow-sm'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="font-bold">⚡ 盘中即时触发</div>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        每 30 秒轮询一旦盘中触碰立即报警（灵敏度高，但易受分时毛刺干扰）
+                      </p>
+                    </button>
+                  </div>
                 </div>
               )}
 

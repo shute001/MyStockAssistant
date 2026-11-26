@@ -184,6 +184,44 @@ class AgentMemoryService:
 
         return "\n".join(lines).strip()
 
+    @staticmethod
+    def _shingles_2gram(text: str) -> set:
+        """Extract normalized 2-gram character shingles for Chinese/English semantic deduplication."""
+        import re
+        cleaned = re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", (text or "").lower())
+        # Strip standard boilerplate prefixes so similarity focuses on core rule semantics
+        for prefix in ("顶级战法", "选股规则", "风控铁律", "个人教训", "操作纪律"):
+            cleaned = cleaned.replace(prefix, "")
+        if len(cleaned) < 2:
+            return {cleaned} if cleaned else set()
+        return {cleaned[i:i + 2] for i in range(len(cleaned) - 1)}
+
+    @classmethod
+    def compute_similarity(cls, text_a: str, text_b: str) -> float:
+        """Compute Dice similarity coefficient [0.0 ~ 1.0] over 2-gram character shingles."""
+        sa = cls._shingles_2gram(text_a)
+        sb = cls._shingles_2gram(text_b)
+        if not sa or not sb:
+            return 0.0
+        overlap = len(sa & sb)
+        return (2.0 * overlap) / (len(sa) + len(sb))
+
+    @classmethod
+    def should_extract_from_chat(cls, user_msg: str, assistant_msg: str) -> bool:
+        """
+        Gate chat memory extraction so casual Q&A ('今天茅台多少钱', '大盘怎么样') never pollutes the memory vault.
+        Only extract when the user explicitly states a rule/lesson/habit or the response contains a formal evolution summary.
+        """
+        u = (user_msg or "").strip()
+        a = (assistant_msg or "").strip()
+        if any(sec in a for sec in ("动态演化总结", "进化提炼", "Agent 学习认知")):
+            return True
+        explicit_rule_triggers = (
+            "记住", "铁律", "我的原则", "以后绝不", "以后一定", "血泪教训",
+            "加入记忆", "写入规则", "我的交易习惯", "止损纪律", "选股标准",
+        )
+        return len(u) >= 8 and any(kw in u for kw in explicit_rule_triggers)
+
     @classmethod
     def add_memory(
         cls, 
@@ -194,17 +232,34 @@ class AgentMemoryService:
         source_info: Optional[str] = None,
         category: Optional[str] = None
     ) -> AgentMemory:
-        """Manually or automatically insert a new memory item with intelligent categorization"""
-        actual_category = category or cls.infer_category(content, memory_type)
+        """Insert a new memory item with exact + 2-gram semantic similarity deduplication (>= 0.68)."""
+        clean_content = (content or "").strip()
+        actual_category = category or cls.infer_category(clean_content, memory_type)
 
         existing = db.query(AgentMemory).filter(
             AgentMemory.agent_name == cls.AGENT_NAME,
-            AgentMemory.content == content.strip()
+            AgentMemory.content == clean_content
         ).first()
+
+        # Semantic near-duplicate check against existing memories
+        if not existing and len(clean_content) >= 6:
+            candidates = db.query(AgentMemory).filter(AgentMemory.agent_name == cls.AGENT_NAME).all()
+            best_match = None
+            best_sim = 0.0
+            for cand in candidates:
+                sim = cls.compute_similarity(clean_content, cand.content or "")
+                if sim >= 0.68 and sim > best_sim:
+                    best_sim = sim
+                    best_match = cand
+            if best_match is not None:
+                existing = best_match
 
         if existing:
             existing.importance = max(existing.importance, importance)
-            existing.memory_type = memory_type
+            if existing.memory_type != "MASTER_PLAYBOOK":
+                existing.memory_type = memory_type
+                if len(clean_content) > len(existing.content or ""):
+                    existing.content = clean_content
             if category:
                 existing.category = category
             elif not existing.category:
@@ -217,7 +272,7 @@ class AgentMemoryService:
             agent_name=cls.AGENT_NAME,
             memory_type=memory_type,
             category=actual_category,
-            content=content.strip(),
+            content=clean_content,
             importance=importance,
             source_info=source_info or "AI自动进化提炼",
             created_at=bj_now(),

@@ -1,6 +1,8 @@
 """
 Quantitative Strategy Backtesting & Validation Engine for A-Shares
-Rigorous, zero-lookahead, realistic friction (T+1, stamp duty, commissions, slippage, price limits)
+Rigorous, zero-lookahead (Bar t signal -> Bar t+1 Open execution), realistic friction
+(T+1, stamp duty, commissions, slippage, 10%/20%/30%/ST price limits, 688 200-share lots,
+and authentic CSI 300 sh000300 benchmark).
 """
 import logging
 import math
@@ -18,14 +20,18 @@ class BacktestEngine:
     """
     Production-grade A-share strategy backtesting engine with realistic market constraints.
     Features:
-    - Zero Lookahead Bias: Signal at Bar t -> execution at Bar t+1 Open with slippage.
-    - Realistic A-Share Friction:
+    - Strict Zero Lookahead Bias:
+        * Entry signals & close-based indicator exits on Bar t Close -> queued and executed at Bar t+1 Open with slippage.
+        * Pre-set hard stop-loss / target-profit price levels execute intrabar (conservative stop-first if both hit on same bar).
+    - Realistic A-Share Market Microstructure & Friction:
         * Stamp Duty: 0.05% on sell only
-        * Commission: 0.025% (min 5 RMB)
+        * Commission: 0.025% bilateral (min 5 RMB per order)
         * Slippage: 0.10% ~ 0.15% per trade
         * T+1 constraint: Shares bought on day T cannot be sold until day T+1
-        * Price limits: 10%/20% limit-up cannot buy, limit-down cannot sell
-    - Multi-timeframe Weekly & Daily indicator resonance.
+        * Board Price Limits: ±10% Main/ETF, ±20% ChiNext(300)/STAR(688), ±30% BSE(8/4/92), ±5% ST
+          (Limit-up at open rejects buy; limit-down lock defers sell to next tradable session)
+        * STAR Market (688) 200-share minimum lot constraint
+    - Authentic CSI 300 (sh000300) Index Benchmark (eliminating pool survivorship bias) + Equal-Weight Pool reference.
     """
 
     DEFAULT_COMMISSION_RATE = 0.00025  # 0.025% (万2.5)
@@ -37,19 +43,19 @@ class BacktestEngine:
         "WEEKLY_MA5_KDJ21": {
             "name": "周线MA5+KDJ(21)低位金叉波段战法",
             "tier": "📈 中线波段",
-            "description": "KDJ(21,3,3)在50以下低位金叉，且连续2周站稳5周均线；跌破5周均线(敏捷波段止盈)或跌破10周生命线(底线止损)离场。",
+            "description": "KDJ(21,3,3)在50以下低位金叉，且连续2周站稳5周均线，次日开盘建仓；跌破5周均线(敏捷止盈)或10周生命线次日开盘离场。",
             "default_params": {
                 "kdj_period": 21,
                 "kdj_max_val": 52.0,
                 "weeks_above_ma5": 2,
-                "exit_mode": "BREAK_MA5_OR_MA10",  # BREAK_MA5 (敏捷) / BREAK_MA10 (宽容) / BREAK_MA5_OR_MA10
-                "hard_stop_loss_pct": 0.07,         # 最大单笔硬止损 7%
+                "exit_mode": "BREAK_MA5_OR_MA10",
+                "hard_stop_loss_pct": 0.07,
             }
         },
         "SEPA_PIVOT_BREAKOUT": {
             "name": "米勒维尼 SEPA / 欧奈尔 VCP 枢轴临界突破战法",
             "tier": "⚡ 短线交易",
-            "description": "前期窄幅波动收敛后首日放量突破20日箱体高点(量比>1.5x，涨幅+1.8%~+5.0%)；硬止损3.5%，目标+12%或破MA10止盈。",
+            "description": "前期窄幅收敛后首日放量突破20日箱体高点(量比>1.4x，涨幅+1.8%~+5.2%)，次日开盘顺势买入；硬止损3.8%，目标+12%或破MA10离场。",
             "default_params": {
                 "breakout_period": 20,
                 "min_vol_ratio": 1.4,
@@ -61,7 +67,7 @@ class BacktestEngine:
         "TREND_SURFING_MOMENTUM": {
             "name": "均线推土机顺势慢牛战法",
             "tier": "📈 中线波段",
-            "description": "MA5>MA10>MA20多头顺势爬坡，价格贴合短期均线(乖离率<3.0%)右侧建仓；跌破MA10或跌幅达5%纪律止损离场。",
+            "description": "MA5>MA10>MA20多头顺势爬坡，价格贴合短期均线(乖离率<3.0%)次日开盘右侧建仓；跌破MA10或跌幅达5%纪律止损离场。",
             "default_params": {
                 "max_bias_ma5": 0.030,
                 "min_daily_pct": 0.5,
@@ -73,7 +79,7 @@ class BacktestEngine:
         "MA520_GOLDEN_CROSS": {
             "name": "520 经典均线趋势战法",
             "tier": "📈 中线波段",
-            "description": "MA5上穿MA20金叉且MA20趋势向上进场；收盘有效击破MA20生命线离场。",
+            "description": "MA5上穿MA20金叉且MA20趋势向上，次日开盘进场；收盘有效击破MA20生命线次日开盘离场。",
             "default_params": {
                 "stop_loss_pct": 0.06,
                 "exit_ma": 20
@@ -90,7 +96,7 @@ class BacktestEngine:
     }
 
     CSI300_CORE_SYMBOLS = [
-        "600519", "300750", "601318", "000858", "600036", 
+        "600519", "300750", "601318", "000858", "600036",
         "002594", "601899", "600900", "601166", "000333",
         "600276", "688981", "601088", "002415", "600030",
         "000001", "600887", "601988", "603259", "002475"
@@ -107,6 +113,57 @@ class BacktestEngine:
         "512660", "515030", "159928", "512010", "159949"
     ]
 
+    @staticmethod
+    def _get_price_limit_pct(symbol: str, name: str = "") -> float:
+        """Return statutory A-share daily price limit ratio by board & ST status."""
+        if "ST" in (name or "").upper():
+            return 0.05
+        if symbol.startswith(("300", "301", "688", "689")):
+            return 0.20
+        if symbol.startswith(("8", "4", "92")):
+            return 0.30
+        return 0.10
+
+    @staticmethod
+    def _min_lot_shares(symbol: str) -> int:
+        """STAR Market (688/689) requires minimum 200 shares per order; others 100 shares."""
+        return 200 if symbol.startswith(("688", "689")) else 100
+
+    @classmethod
+    def _calc_board_shares(cls, symbol: str, budget: float, exec_price: float) -> int:
+        if exec_price <= 0 or budget <= 0:
+            return 0
+        min_lot = cls._min_lot_shares(symbol)
+        shares = int(budget / exec_price // 100) * 100
+        return shares if shares >= min_lot else 0
+
+    @staticmethod
+    def _get_prev_close(df_d: pd.DataFrame, current_date: str) -> Optional[float]:
+        if current_date not in df_d.index:
+            return None
+        loc = df_d.index.get_loc(current_date)
+        if isinstance(loc, slice) or isinstance(loc, np.ndarray):
+            return None
+        if loc > 0:
+            prev_c = float(df_d.iloc[loc - 1]["close"])
+            return prev_c if prev_c > 0 else None
+        return None
+
+    @staticmethod
+    def _is_limit_up_at_open(open_p: float, prev_close: Optional[float], limit_pct: float) -> bool:
+        if not prev_close or prev_close <= 0:
+            return False
+        limit_up_p = round(prev_close * (1.0 + limit_pct), 2)
+        return open_p >= (limit_up_p - 0.01)
+
+    @staticmethod
+    def _is_locked_limit_down(high_p: float, prev_close: Optional[float], limit_pct: float) -> bool:
+        """True when the entire session is locked at limit-down (high <= limit_down), so sell orders cannot fill."""
+        if not prev_close or prev_close <= 0:
+            return False
+        limit_down_p = round(prev_close * (1.0 - limit_pct), 2)
+        return high_p <= (limit_down_p + 0.01)
+
     @classmethod
     def run_backtest(
         cls,
@@ -122,16 +179,13 @@ class BacktestEngine:
         stamp_duty_rate: float = DEFAULT_STAMP_DUTY_RATE,
         custom_params: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """
-        Main entry point for running a backtest on a single symbol or a stock pool.
-        """
+        """Main entry point for running a backtest on a single symbol or a stock pool."""
         if strategy_id not in cls.PRESET_STRATEGIES:
             strategy_id = "WEEKLY_MA5_KDJ21"
 
         strategy_meta = cls.PRESET_STRATEGIES[strategy_id]
         params = {**strategy_meta["default_params"], **(custom_params or {})}
 
-        # Determine target symbols
         symbols_to_test = []
         target_desc = ""
 
@@ -147,9 +201,8 @@ class BacktestEngine:
             symbols_to_test = ["600519", "300750", "688981"]
             target_desc = "默认精选池 (茅台、宁德、中芯国际)"
 
-        logger.info(f"Running backtest strategy '{strategy_id}' on {len(symbols_to_test)} symbols over {days} days...")
+        logger.info(f"Running zero-lookahead backtest '{strategy_id}' on {len(symbols_to_test)} symbols over {days} days...")
 
-        # Run multi-stock simulation
         results = cls._simulate_portfolio(
             symbols=symbols_to_test,
             strategy_id=strategy_id,
@@ -186,10 +239,11 @@ class BacktestEngine:
             df = MarketDataService.get_stock_kline(sym, days=fetch_days)
             if df.empty or len(df) < 10:
                 return None
+            df = df.drop_duplicates(subset=["date"], keep="last").sort_values("date").reset_index(drop=True)
             df_weekly = MarketDataService.resample_klines_to_period(df, period="week")
             s_dict = {
                 "name": MarketDataService.get_stock_name(sym),
-                "df_daily": df.sort_values("date").reset_index(drop=True),
+                "df_daily": df,
                 "df_weekly": df_weekly.sort_values("date").reset_index(drop=True) if not df_weekly.empty else pd.DataFrame()
             }
             dates_list = [str(d) for d in df["date"].tolist()]
@@ -216,7 +270,6 @@ class BacktestEngine:
             elif pool_key == "POSITIONS":
                 items = db.query(Position).filter(Position.current_volume > 0).all()
                 syms = sorted(list(set([p.symbol for p in items])))
-                total_cnt = len(syms)
                 capped = syms[:max_pool_size]
                 return capped if capped else cls.CSI300_CORE_SYMBOLS[:10], f"实盘在持标的池 (前 {len(capped)} 只)"
             elif pool_key == "CSI300_CORE":
@@ -243,11 +296,11 @@ class BacktestEngine:
         stamp_duty_rate: float = DEFAULT_STAMP_DUTY_RATE
     ) -> Dict[str, Any]:
         """
-        Multi-asset event-driven portfolio simulator with multi-threaded concurrent data fetching.
-        Ensures strict chronological event processing, T+1 settlement, realistic commission,
-        stamp duty, and slippage.
+        Multi-asset event-driven portfolio simulator:
+        - Signal generated at Bar t Close -> Queued -> Executed at Bar t+1 Open * (1 ± slippage)
+        - A-share T+1 settlement, 10%/20%/30%/ST price limits, 688 200-share lots
+        - Authentic CSI 300 (sh000300) index benchmark + pool equal-weight reference
         """
-        # 1. Fetch & prepare daily + weekly data for all symbols CONCURRENTLY
         import time
         import concurrent.futures
 
@@ -282,38 +335,39 @@ class BacktestEngine:
             available_min = min(all_dates) if all_dates else "无"
             available_max = max(all_dates) if all_dates else "无"
             return cls._empty_backtest_result(
-                initial_capital, 
+                initial_capital,
                 f"标的在{date_hint}内可交易历史数据不足 (仅匹配到 {len(sorted_dates)} 个交易日)。当前可用数据范围为 {available_min} 至 {available_max}，建议调整时间区间。"
             )
 
-        # 2. Portfolio Simulation States
-        cash = initial_capital
-        # Active positions: { symbol: { shares, cost_price, buy_date, target_p, stop_p, trailing_high, bars_held, can_sell } }
-        positions: Dict[str, Dict[str, Any]] = {}
-        completed_trades: List[Dict[str, Any]] = []
-        equity_curve: List[Dict[str, Any]] = []
-
-        # Position Sizing: Max concurrent positions (customizable)
+        # Position Sizing & Auto-scaling for high-priced single stock (e.g., 600519 or 688xxx 200-share lot)
         if len(symbols) == 1:
             max_positions = 1
             pos_allocation = 1.0
             sym0 = symbols[0]
             if sym0 in stock_data and not stock_data[sym0]["df_daily"].empty:
                 first_close = float(stock_data[sym0]["df_daily"].iloc[0]["close"])
-                min_lot_cost = first_close * 100 * 1.05
+                min_lot0 = cls._min_lot_shares(sym0)
+                min_lot_cost = first_close * min_lot0 * 1.05
                 if initial_capital < min_lot_cost:
                     scaled_cap = float(math.ceil(min_lot_cost * 1.25 / 50000.0) * 50000.0)
-                    logger.info(f"Auto-scaling initial_capital from {initial_capital} to {scaled_cap} for high-priced {sym0} (first close {first_close})")
+                    logger.info(f"Auto-scaling initial_capital from {initial_capital} to {scaled_cap} for {sym0} (lot={min_lot0}, price={first_close})")
                     initial_capital = scaled_cap
-                    cash = initial_capital
         else:
             max_positions = int(params.get("max_positions") or min(max(3, len(symbols)), 5))
             pos_allocation = 1.0 / max_positions
 
+        cash = initial_capital
+        positions: Dict[str, Dict[str, Any]] = {}
+        pending_entries: List[Tuple[str, Dict[str, Any], str]] = []  # (sym, sig_dict, signal_date)
+        pending_exits: Dict[str, str] = {}  # {sym: exit_reason}
+        completed_trades: List[Dict[str, Any]] = []
+        equity_curve: List[Dict[str, Any]] = []
+        rejected_limit_up_count = 0
+        deferred_limit_down_count = 0
+
         total_fees = 0.0
         peak_equity = initial_capital
 
-        # Build date index lookup for each stock
         stock_indexed = {}
         for sym, d_dict in stock_data.items():
             df_d = d_dict["df_daily"].copy()
@@ -321,195 +375,307 @@ class BacktestEngine:
             stock_indexed[sym] = {
                 "name": d_dict["name"],
                 "daily": df_d,
-                "weekly": d_dict["df_weekly"]
+                "weekly": d_dict["df_weekly"],
+                "limit_pct": cls._get_price_limit_pct(sym, d_dict["name"]),
             }
 
-        # Track Benchmark: Equal-weighted Buy & Hold of available symbols
-        benchmark_base = {}
+        # Secondary Reference: Equal-weighted Buy & Hold of tested symbols
+        pool_benchmark_base = {}
         for sym, s_obj in stock_indexed.items():
             for d in sorted_dates:
                 if d in s_obj["daily"].index:
-                    benchmark_base[sym] = float(s_obj["daily"].loc[d]["close"])
+                    pool_benchmark_base[sym] = float(s_obj["daily"].loc[d]["close"])
                     break
+
+        # Primary Authentic Market Benchmark: CSI 300 Index (sh000300)
+        bench_fetch_days = 1200 if start_date else max(len(sorted_dates) + 60, 260)
+        df_csi300 = MarketDataService.get_index_kline("sh000300", days=bench_fetch_days)
+        csi300_map: Dict[str, float] = {}
+        csi300_base_val: Optional[float] = None
+        if not df_csi300.empty:
+            raw_idx_map = {str(r["date"]): float(r["close"]) for _, r in df_csi300.iterrows() if float(r["close"]) > 0}
+            last_known_idx = None
+            # Seed last_known_idx from latest bar <= sorted_dates[0]
+            prior_idx_dates = [d for d in sorted(raw_idx_map.keys()) if d <= sorted_dates[0]]
+            if prior_idx_dates:
+                last_known_idx = raw_idx_map[prior_idx_dates[-1]]
+            for d in sorted_dates:
+                if d in raw_idx_map:
+                    last_known_idx = raw_idx_map[d]
+                if last_known_idx is not None:
+                    csi300_map[d] = last_known_idx
+            if sorted_dates[0] in csi300_map and csi300_map[sorted_dates[0]] > 0:
+                csi300_base_val = csi300_map[sorted_dates[0]]
+
+        benchmark_name = "沪深300指数 (sh000300)" if csi300_base_val else (
+            "个股买入持有基准" if len(symbols) == 1 else "标的池等权基准 (离线回退)"
+        )
+
+        def _record_sell(sym_code: str, pos_obj: Dict[str, Any], sell_dt: str, exec_sell_p: float, reason_str: str):
+            nonlocal cash, total_fees
+            shares_cnt = pos_obj["shares"]
+            gross_amt = round(shares_cnt * exec_sell_p, 2)
+            stamp = round(gross_amt * stamp_duty_rate, 2)
+            comm_fee = max(round(gross_amt * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
+            sell_fee_total = stamp + comm_fee
+            net_amt = gross_amt - sell_fee_total
+            total_fees += sell_fee_total
+            cash += net_amt
+
+            net_pnl = round(net_amt - pos_obj["cost_basis"], 2)
+            ret_p = round(net_pnl / pos_obj["cost_basis"] * 100, 2)
+            completed_trades.append({
+                "trade_id": len(completed_trades) + 1,
+                "symbol": sym_code,
+                "name": pos_obj["name"],
+                "signal_date": pos_obj.get("signal_date", pos_obj["buy_date"]),
+                "buy_date": pos_obj["buy_date"],
+                "buy_price": pos_obj["buy_price"],
+                "entry_signal": pos_obj.get("entry_signal", "战法买点共振启动"),
+                "sell_date": sell_dt,
+                "sell_price": round(exec_sell_p, 2),
+                "shares": shares_cnt,
+                "holding_days": max(1, pos_obj["bars_held"]),
+                "net_profit": net_pnl,
+                "return_pct": ret_p,
+                "exit_reason": reason_str,
+                "total_fee": round(pos_obj["buy_fee"] + sell_fee_total, 2),
+            })
 
         # 3. Step day by day through chronological timeline
         for idx, current_date in enumerate(sorted_dates):
-            # A. Update T+1 can_sell flag for holdings bought on or before yesterday
+            # A. Unlock T+1 for positions bought strictly before today
             for sym, pos in positions.items():
                 if pos["buy_date"] < current_date:
                     pos["can_sell"] = True
+                    if current_date in stock_indexed[sym]["daily"].index:
+                        pos["bars_held"] += 1
 
-            # B. Check Exits for active holdings
-            symbols_to_close = []
-            for sym, pos in positions.items():
-                if sym not in stock_indexed or current_date not in stock_indexed[sym]["daily"].index:
+            # B1. Morning 09:30 Open: Execute Pending Exits queued from prior close (or deferred limit-down)
+            for sym in list(pending_exits.keys()):
+                if sym not in positions:
+                    pending_exits.pop(sym, None)
                     continue
-                bar = stock_indexed[sym]["daily"].loc[current_date]
+                pos = positions[sym]
+                if not pos["can_sell"]:
+                    continue
+                s_obj = stock_indexed[sym]
+                if current_date not in s_obj["daily"].index:
+                    continue
+                bar = s_obj["daily"].loc[current_date]
                 open_p = float(bar["open"])
                 high_p = float(bar["high"])
                 low_p = float(bar["low"])
-                close_p = float(bar["close"])
+                prev_c = cls._get_prev_close(s_obj["daily"], current_date)
+                limit_pct = s_obj["limit_pct"]
 
-                pos["bars_held"] += 1
-                pos["trailing_high"] = max(pos["trailing_high"], high_p)
+                if cls._is_locked_limit_down(high_p, prev_c, limit_pct):
+                    deferred_limit_down_count += 1
+                    if "跌停封死顺延" not in pending_exits[sym]:
+                        pending_exits[sym] = f"{pending_exits[sym]} [一字跌停封死顺延]"
+                    continue
 
-                if not pos["can_sell"]:
-                    continue  # T+1 protection
+                reason_txt = pending_exits.pop(sym)
+                positions.pop(sym)
+                exec_exit_p = max(round(open_p * (1.0 - slippage_rate), 2), low_p, 0.01)
+                _record_sell(sym, pos, current_date, exec_exit_p, reason_txt)
 
-                # Check Exit Trigger
-                exit_triggered = False
-                exit_price = close_p
-                exit_reason = ""
-
-                # Evaluate strategy-specific exit condition
-                exit_res = cls._evaluate_exit_condition(
-                    strategy_id=strategy_id,
-                    params=params,
-                    sym_obj=stock_indexed[sym],
-                    current_date=current_date,
-                    pos=pos,
-                    bar=bar
-                )
-
-                if exit_res["exit"]:
-                    exit_triggered = True
-                    # Execution at current close or open with realistic slippage
-                    raw_exit = open_p if exit_res.get("at_open") else close_p
-                    exit_price = max(raw_exit * (1.0 - slippage_rate), low_p)
-                    exit_reason = exit_res["reason"]
-
-                if exit_triggered:
-                    symbols_to_close.append((sym, exit_price, exit_reason))
-
-            # Execute Exits
-            for sym, exit_price, exit_reason in symbols_to_close:
-                pos = positions.pop(sym)
-                shares = pos["shares"]
-                gross_amount = round(shares * exit_price, 2)
-                
-                # Fees: Stamp duty (0.05%) + Commission (0.025%, min 5)
-                stamp_duty = round(gross_amount * stamp_duty_rate, 2)
-                comm = max(round(gross_amount * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
-                sell_fees = stamp_duty + comm
-                net_amount = gross_amount - sell_fees
-                total_fees += sell_fees
-
-                cash += net_amount
-
-                net_profit = round(net_amount - pos["cost_basis"], 2)
-                ret_pct = round(net_profit / pos["cost_basis"] * 100, 2)
-
-                completed_trades.append({
-                    "trade_id": len(completed_trades) + 1,
-                    "symbol": sym,
-                    "name": pos["name"],
-                    "buy_date": pos["buy_date"],
-                    "buy_price": pos["buy_price"],
-                    "entry_signal": pos.get("entry_signal", "战法买点共振启动"),
-                    "sell_date": current_date,
-                    "sell_price": round(exit_price, 2),
-                    "shares": shares,
-                    "holding_days": pos["bars_held"],
-                    "net_profit": net_profit,
-                    "return_pct": ret_pct,
-                    "exit_reason": exit_reason,
-                    "total_fee": round(pos["buy_fee"] + sell_fees, 2)
-                })
-
-            # C. Check Entry Signals if cash available and position slots open
+            # B2. Morning 09:30 Open: Execute Pending Entries queued from yesterday's Close signal
+            todays_entry_orders = pending_entries
+            pending_entries = []
             slots_available = max_positions - len(positions)
-            if slots_available > 0 and cash >= initial_capital * 0.10:
-                candidates = []
-                for sym, s_obj in stock_indexed.items():
-                    if sym in positions:
+
+            if slots_available > 0 and todays_entry_orders:
+                for sym, sig, sig_date in todays_entry_orders:
+                    if slots_available <= 0:
+                        break
+                    if sym in positions or sym not in stock_indexed:
                         continue
+                    s_obj = stock_indexed[sym]
                     if current_date not in s_obj["daily"].index:
                         continue
-                    
-                    # Evaluate strategy-specific entry signal
-                    signal = cls._evaluate_entry_signal(
-                        strategy_id=strategy_id,
-                        params=params,
-                        sym_obj=s_obj,
-                        current_date=current_date
-                    )
-                    if signal["buy"]:
-                        candidates.append((sym, signal))
 
-                # If candidates found, buy top candidates
-                for sym, sig in candidates[:slots_available]:
-                    bar = stock_indexed[sym]["daily"].loc[current_date]
-                    close_p = float(bar["close"])
-                    # Enter at close with slippage
-                    exec_price = round(close_p * (1.0 + slippage_rate), 2)
-                    
+                    bar = s_obj["daily"].loc[current_date]
+                    open_p = float(bar["open"])
+                    high_p = float(bar["high"])
+                    low_p = float(bar["low"])
+                    prev_c = cls._get_prev_close(s_obj["daily"], current_date)
+                    limit_pct = s_obj["limit_pct"]
+
+                    # Reject unfilled order if stock opens at limit-up
+                    if cls._is_limit_up_at_open(open_p, prev_c, limit_pct):
+                        rejected_limit_up_count += 1
+                        continue
+
+                    exec_price = min(round(open_p * (1.0 + slippage_rate), 2), high_p)
+                    if exec_price <= 0:
+                        continue
+
+                    min_lot = cls._min_lot_shares(sym)
                     target_alloc = initial_capital * pos_allocation
                     invest_budget = min(cash * 0.95, target_alloc)
-                    # If target allocation is insufficient for 100 shares but remaining cash is enough, allow 1 lot
-                    if invest_budget < exec_price * 100 and cash * 0.95 >= exec_price * 100:
+                    if invest_budget < exec_price * min_lot and cash * 0.95 >= exec_price * min_lot:
                         invest_budget = cash * 0.95
-                    
-                    # Round down to 100 shares lot size
-                    shares = int(invest_budget / exec_price / 100) * 100
-                    if shares < 100:
+
+                    shares = cls._calc_board_shares(sym, invest_budget, exec_price)
+                    if shares < min_lot:
                         continue
 
                     buy_gross = round(shares * exec_price, 2)
                     buy_comm = max(round(buy_gross * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
                     cost_basis = buy_gross + buy_comm
-                    
-                    if cash >= cost_basis:
-                        cash -= cost_basis
-                        total_fees += buy_comm
-                        positions[sym] = {
-                            "name": stock_indexed[sym]["name"],
-                            "shares": shares,
-                            "buy_price": exec_price,
-                            "cost_basis": cost_basis,
-                            "buy_fee": buy_comm,
-                            "buy_date": current_date,
-                            "entry_signal": sig.get("reason", "战法共振启动"),
-                            "trailing_high": float(bar["high"]),
-                            "bars_held": 0,
-                            "can_sell": False,  # T+1 constraint
-                            "target_price": sig.get("target_price"),
-                            "stop_price": sig.get("stop_price"),
-                            "was_above_ma10": False
-                        }
 
-            # D. Calculate Daily Portfolio Value & Benchmark Value
+                    if cash < cost_basis:
+                        continue
+
+                    # Rebase hard stop & target profit relative to actual t+1 open fill price
+                    hard_sl_pct = float(params.get("hard_stop_loss_pct") or params.get("stop_loss_pct") or 0.07)
+                    custom_tp_pct = params.get("target_profit_pct")
+                    hard_stop_p = round(exec_price * (1.0 - hard_sl_pct), 2)
+                    raw_sig_stop = sig.get("stop_price")
+                    if raw_sig_stop and float(raw_sig_stop) < exec_price:
+                        eff_stop_p = max(round(float(raw_sig_stop), 2), hard_stop_p)
+                    else:
+                        eff_stop_p = hard_stop_p
+
+                    if custom_tp_pct and float(custom_tp_pct) > 0:
+                        eff_target_p = round(exec_price * (1.0 + float(custom_tp_pct)), 2)
+                    else:
+                        raw_tp = sig.get("target_price")
+                        eff_target_p = round(float(raw_tp), 2) if (raw_tp and float(raw_tp) > exec_price) else None
+
+                    cash -= cost_basis
+                    total_fees += buy_comm
+                    positions[sym] = {
+                        "name": s_obj["name"],
+                        "shares": shares,
+                        "buy_price": exec_price,
+                        "cost_basis": cost_basis,
+                        "buy_fee": buy_comm,
+                        "signal_date": sig_date,
+                        "buy_date": current_date,
+                        "entry_signal": f"{sig.get('reason', '战法共振启动')} (信号:{sig_date} -> 次日开盘成交)",
+                        "trailing_high": high_p,
+                        "bars_held": 0,
+                        "can_sell": False,  # Strict A-Share T+1 lock on purchase day
+                        "target_price": eff_target_p,
+                        "stop_price": eff_stop_p,
+                        "was_above_ma10": False,
+                    }
+                    slots_available -= 1
+
+            # C. Intraday & 15:00 Close Evaluation for Active Holdings
+            intrabar_closed: List[Tuple[str, float, str]] = []
+            for sym, pos in positions.items():
+                s_obj = stock_indexed.get(sym)
+                if not s_obj or current_date not in s_obj["daily"].index:
+                    continue
+                bar = s_obj["daily"].loc[current_date]
+                open_p = float(bar["open"])
+                high_p = float(bar["high"])
+                low_p = float(bar["low"])
+                pos["trailing_high"] = max(pos["trailing_high"], high_p)
+
+                if not pos["can_sell"] or sym in pending_exits:
+                    continue  # T+1 lock on entry bar
+
+                prev_c = cls._get_prev_close(s_obj["daily"], current_date)
+                limit_pct = s_obj["limit_pct"]
+                stop_p = pos.get("stop_price")
+                target_p = pos.get("target_price")
+
+                # C1. Pre-set Intrabar Hard Stop-Loss / Target-Profit Check (Stop-First if both touched on same bar)
+                if stop_p and low_p <= float(stop_p):
+                    if cls._is_locked_limit_down(high_p, prev_c, limit_pct):
+                        deferred_limit_down_count += 1
+                        pending_exits[sym] = f"触及硬止损位¥{stop_p:.2f}但一字跌停封死，顺延次日开盘离场"
+                    else:
+                        raw_fill = min(open_p, float(stop_p))
+                        fill_p = max(round(raw_fill * (1.0 - slippage_rate), 2), low_p, 0.01)
+                        intrabar_closed.append((sym, fill_p, f"盘中触及预设止损线¥{stop_p:.2f}纪律止损"))
+                    continue
+
+                if target_p and high_p >= float(target_p):
+                    raw_fill = max(open_p, float(target_p))
+                    fill_p = min(max(round(raw_fill * (1.0 - slippage_rate), 2), low_p, 0.01), high_p)
+                    intrabar_closed.append((sym, fill_p, f"盘中触及目标止盈线¥{target_p:.2f}止盈兑现"))
+                    continue
+
+                # C2. 15:00 Close Indicator Exit Evaluation -> Queue for Bar t+1 Open Execution (Zero Lookahead)
+                exit_res = cls._evaluate_exit_condition(
+                    strategy_id=strategy_id,
+                    params=params,
+                    sym_obj=s_obj,
+                    current_date=current_date,
+                    pos=pos,
+                    bar=bar,
+                )
+                if exit_res["exit"]:
+                    pending_exits[sym] = f"{exit_res['reason']} (次日开盘执行)"
+
+            for sym, fill_p, reason_txt in intrabar_closed:
+                pos = positions.pop(sym)
+                _record_sell(sym, pos, current_date, fill_p, reason_txt)
+
+            # D. 15:00 Close Entry Signal Scan -> Queue into pending_entries for Bar t+1 Open Execution
+            if idx < len(sorted_dates) - 1:
+                projected_open_slots = max_positions - (len(positions) - len(pending_exits))
+                if projected_open_slots > 0 and cash >= initial_capital * 0.08:
+                    candidates = []
+                    for sym, s_obj in stock_indexed.items():
+                        if sym in positions and sym not in pending_exits:
+                            continue
+                        if current_date not in s_obj["daily"].index:
+                            continue
+                        signal = cls._evaluate_entry_signal(
+                            strategy_id=strategy_id,
+                            params=params,
+                            sym_obj=s_obj,
+                            current_date=current_date,
+                        )
+                        if signal["buy"]:
+                            candidates.append((sym, signal, current_date))
+                    pending_entries = candidates[:projected_open_slots]
+
+            # E. Daily Mark-to-Market Portfolio Equity & Authentic CSI 300 Benchmark
             pos_market_val = 0.0
             for sym, pos in positions.items():
                 if current_date in stock_indexed[sym]["daily"].index:
                     c_p = float(stock_indexed[sym]["daily"].loc[current_date]["close"])
-                    pos_market_val += pos["shares"] * c_p
+                    pos["last_mark_price"] = c_p
+                pos_market_val += pos["shares"] * float(pos.get("last_mark_price") or pos["buy_price"])
 
             total_equity = round(cash + pos_market_val, 2)
             peak_equity = max(peak_equity, total_equity)
             drawdown_pct = round((total_equity - peak_equity) / peak_equity * 100, 2)
 
-            # Benchmark Portfolio calculation
-            bench_val = 0.0
-            bench_cnt = 0
-            for sym, base_p in benchmark_base.items():
+            # Equal-weight pool reference
+            pool_val = 0.0
+            pool_cnt = 0
+            for sym, base_p in pool_benchmark_base.items():
                 if sym in stock_indexed and current_date in stock_indexed[sym]["daily"].index:
                     curr_p = float(stock_indexed[sym]["daily"].loc[current_date]["close"])
-                    bench_val += (curr_p / base_p)
-                    bench_cnt += 1
-            avg_bench_ratio = (bench_val / bench_cnt) if bench_cnt > 0 else 1.0
-            benchmark_equity = round(initial_capital * avg_bench_ratio, 2)
+                    pool_val += (curr_p / base_p)
+                    pool_cnt += 1
+            avg_pool_ratio = (pool_val / pool_cnt) if pool_cnt > 0 else 1.0
+            pool_bench_equity = round(initial_capital * avg_pool_ratio, 2)
 
-            # Record sampled equity curve points (every trading day or weekly sample)
+            if csi300_base_val and current_date in csi300_map:
+                benchmark_equity = round(initial_capital * (csi300_map[current_date] / csi300_base_val), 2)
+            else:
+                benchmark_equity = pool_bench_equity
+
             equity_curve.append({
                 "date": current_date,
                 "equity": total_equity,
                 "cash": round(cash, 2),
                 "position_count": len(positions),
                 "benchmark": benchmark_equity,
-                "drawdown_pct": drawdown_pct
+                "pool_benchmark": pool_bench_equity,
+                "drawdown_pct": drawdown_pct,
             })
 
-        # Close any remaining open positions at the final bar's close price to reconcile all trade statistics
+        # Reconcile any open positions at the end of the backtest window
         if positions and len(sorted_dates) > 0:
             final_date = sorted_dates[-1]
             for sym in list(positions.keys()):
@@ -517,35 +683,13 @@ class BacktestEngine:
                 if sym in stock_indexed and final_date in stock_indexed[sym]["daily"].index:
                     final_close = float(stock_indexed[sym]["daily"].loc[final_date]["close"])
                 else:
-                    final_close = pos["buy_price"]
+                    final_close = float(pos.get("last_mark_price") or pos["buy_price"])
                 exit_price = max(round(final_close * (1.0 - slippage_rate), 2), 0.01)
-                gross_amount = round(pos["shares"] * exit_price, 2)
-                stamp_duty = round(gross_amount * stamp_duty_rate, 2)
-                comm = max(round(gross_amount * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
-                sell_fees = stamp_duty + comm
-                net_amount = gross_amount - sell_fees
-                total_fees += sell_fees
-                cash += net_amount
-
-                net_profit = round(net_amount - pos["cost_basis"], 2)
-                ret_pct = round(net_profit / pos["cost_basis"] * 100, 2)
-
-                completed_trades.append({
-                    "trade_id": len(completed_trades) + 1,
-                    "symbol": sym,
-                    "name": pos["name"],
-                    "buy_date": pos["buy_date"],
-                    "buy_price": pos["buy_price"],
-                    "entry_signal": pos.get("entry_signal", "战法买点共振启动"),
-                    "sell_date": final_date,
-                    "sell_price": round(exit_price, 2),
-                    "shares": pos["shares"],
-                    "holding_days": pos["bars_held"],
-                    "net_profit": net_profit,
-                    "return_pct": ret_pct,
-                    "exit_reason": "回测期末按最新价平仓结算",
-                    "total_fee": round(pos["buy_fee"] + sell_fees, 2)
-                })
+                _record_sell(sym, pos, final_date, exit_price, "回测期末按收盘价清算")
+            if equity_curve:
+                equity_curve[-1]["equity"] = round(cash, 2)
+                equity_curve[-1]["cash"] = round(cash, 2)
+                equity_curve[-1]["position_count"] = 0
 
         # 4. Synthesize Comprehensive Metrics
         final_equity = equity_curve[-1]["equity"] if equity_curve else initial_capital
@@ -556,13 +700,13 @@ class BacktestEngine:
 
         bench_final = equity_curve[-1]["benchmark"] if equity_curve else initial_capital
         bench_ret_pct = round((bench_final - initial_capital) / initial_capital * 100, 2)
+        pool_bench_final = equity_curve[-1].get("pool_benchmark", bench_final) if equity_curve else initial_capital
+        pool_bench_ret_pct = round((pool_bench_final - initial_capital) / initial_capital * 100, 2)
         alpha_pct = round(total_ret_pct - bench_ret_pct, 2)
 
-        # Drawdown analysis
         min_dd = min([p["drawdown_pct"] for p in equity_curve]) if equity_curve else 0.0
         max_drawdown_pct = abs(min_dd)
 
-        # Trade analytics
         total_trades = len(completed_trades)
         wins = [t for t in completed_trades if t["net_profit"] > 0]
         losses = [t for t in completed_trades if t["net_profit"] <= 0]
@@ -572,11 +716,10 @@ class BacktestEngine:
         total_loss = abs(sum(t["net_profit"] for t in losses))
         profit_loss_ratio = round(total_gain / (total_loss + 1e-6), 2) if total_loss > 0 else (9.99 if total_gain > 0 else 1.0)
 
-        avg_win_pct = round(np.mean([t["return_pct"] for t in wins]), 2) if wins else 0.0
-        avg_loss_pct = round(np.mean([t["return_pct"] for t in losses]), 2) if losses else 0.0
-        avg_holding_days = round(np.mean([t["holding_days"] for t in completed_trades]), 1) if completed_trades else 0.0
+        avg_win_pct = round(float(np.mean([t["return_pct"] for t in wins])), 2) if wins else 0.0
+        avg_loss_pct = round(float(np.mean([t["return_pct"] for t in losses])), 2) if losses else 0.0
+        avg_holding_days = round(float(np.mean([t["holding_days"] for t in completed_trades])), 1) if completed_trades else 0.0
 
-        # Sharpe ratio, Sortino ratio & Volatility calculation
         sharpe = 0.0
         sortino = 0.0
         annual_vol = 0.0
@@ -589,23 +732,20 @@ class BacktestEngine:
             if std > 1e-6:
                 sharpe = round((daily_returns.mean() - (0.02 / 244)) / std * math.sqrt(244), 2)
                 annual_vol = round(std * math.sqrt(244) * 100, 2)
-            
-            # Sortino ratio (downside deviation only)
+
             downside = daily_returns[daily_returns < 0]
             if len(downside) > 1 and downside.std() > 1e-6:
                 sortino = round((daily_returns.mean() - (0.02 / 244)) / (downside.std() * math.sqrt(244)), 2)
             else:
                 sortino = sharpe
 
-            # Beta calculation vs Benchmark
             bench_series = pd.Series([p["benchmark"] for p in equity_curve])
             bench_returns = bench_series.pct_change().dropna()
             if len(daily_returns) == len(bench_returns) and bench_returns.std() > 1e-6:
                 cov = np.cov(daily_returns, bench_returns)[0][1]
                 var_b = np.var(bench_returns)
-                beta = round(cov / var_b, 2) if var_b > 1e-6 else 1.0
+                beta = round(float(cov / var_b), 2) if var_b > 1e-6 else 1.0
 
-        # Consecutive loss streak & Max Drawdown duration
         max_consecutive_losses = 0
         cur_loss_streak = 0
         for t in completed_trades:
@@ -618,7 +758,6 @@ class BacktestEngine:
         calmar_ratio = round(cagr / (max_drawdown_pct + 1e-4), 2)
         profit_factor = round(total_gain / (total_loss + 1e-6), 2) if total_loss > 0 else (9.99 if total_gain > 0 else 1.0)
 
-        # Monthly return heatmap matrix
         monthly_matrix = {}
         df_eq = pd.DataFrame(equity_curve)
         if not df_eq.empty:
@@ -637,7 +776,6 @@ class BacktestEngine:
                     monthly_matrix[str(yr)][str(m)] = m_ret
                 monthly_matrix[str(yr)]["total"] = yr_total_ret
 
-        # P&L Distribution histogram bins
         pnl_bins = [
             {"label": "<-7%", "min": -999.0, "max": -7.0, "count": 0},
             {"label": "-7%~-4%", "min": -7.0, "max": -4.0, "count": 0},
@@ -656,23 +794,25 @@ class BacktestEngine:
                     b["count"] += 1
                     break
 
-        # Downsample equity curve to max 120 points for smooth frontend chart rendering
         step = max(1, len(equity_curve) // 100)
         sampled_curve = equity_curve[::step]
         if equity_curve and sampled_curve[-1]["date"] != equity_curve[-1]["date"]:
             sampled_curve.append(equity_curve[-1])
 
-        # Quantitative Assessment Summary
         assessment_text = cls._generate_backtest_summary(
             strategy_name=cls.PRESET_STRATEGIES[strategy_id]["name"],
             total_ret_pct=total_ret_pct,
             cagr=cagr,
             bench_ret_pct=bench_ret_pct,
+            benchmark_name=benchmark_name,
+            pool_bench_ret_pct=pool_bench_ret_pct,
             win_rate=win_rate,
             profit_loss_ratio=profit_loss_ratio,
             max_drawdown_pct=max_drawdown_pct,
             total_trades=total_trades,
-            total_fees=total_fees
+            total_fees=total_fees,
+            rejected_limit_up_count=rejected_limit_up_count,
+            deferred_limit_down_count=deferred_limit_down_count,
         )
 
         sym_summary_map = {}
@@ -684,7 +824,7 @@ class BacktestEngine:
                     "name": t["name"],
                     "trades_count": 0,
                     "win_count": 0,
-                    "total_profit": 0.0
+                    "total_profit": 0.0,
                 }
             sym_summary_map[s]["trades_count"] += 1
             if t["net_profit"] > 0:
@@ -695,6 +835,11 @@ class BacktestEngine:
 
         return {
             "status": "success",
+            "execution_mode": "NEXT_BAR_OPEN_ZERO_LOOKAHEAD",
+            "benchmark_name": benchmark_name,
+            "pool_benchmark_return_pct": pool_bench_ret_pct,
+            "rejected_limit_up_count": rejected_limit_up_count,
+            "deferred_limit_down_count": deferred_limit_down_count,
             "test_days": len(sorted_dates),
             "start_date": sorted_dates[0] if sorted_dates else "",
             "end_date": sorted_dates[-1] if sorted_dates else "",
@@ -726,7 +871,7 @@ class BacktestEngine:
             "total_friction_fees": round(total_fees, 2),
             "assessment_summary": assessment_text,
             "equity_curve": sampled_curve,
-            "trades": completed_trades  # Full list of completed trades
+            "trades": completed_trades,
         }
 
     # ==================== Strategy Evaluation Functions ====================
@@ -739,43 +884,38 @@ class BacktestEngine:
         sym_obj: Dict[str, Any],
         current_date: str
     ) -> Dict[str, Any]:
-        """
-        Evaluate entry condition on current date bar with Zero Lookahead Bias.
-        """
+        """Evaluate entry condition at Bar t Close (strictly using data <= current_date)."""
         df_d = sym_obj["daily"]
         if current_date not in df_d.index:
             return {"buy": False}
 
         idx_pos = df_d.index.get_loc(current_date)
-        if idx_pos < 25:
+        if isinstance(idx_pos, (slice, np.ndarray)) or idx_pos < 25:
             return {"buy": False}
 
         bar = df_d.iloc[idx_pos]
         prev_bar = df_d.iloc[idx_pos - 1]
 
-        # ---------------- 1. 周线MA5 + KDJ(21) 低位金叉波段战法 ----------------
         if strategy_id == "WEEKLY_MA5_KDJ21":
             df_w = sym_obj["weekly"]
             if df_w.empty or len(df_w) < 5:
                 return {"buy": False}
 
-            # Check KDJ(21, 3, 3) condition on daily
             kdj_k = float(bar.get("kdj21_k") or bar.get("kdj_k") or 50.0)
             kdj_d = float(bar.get("kdj21_d") or bar.get("kdj_d") or 50.0)
             prev_k = float(prev_bar.get("kdj21_k") or prev_bar.get("kdj_k") or 50.0)
             prev_d = float(prev_bar.get("kdj21_d") or prev_bar.get("kdj_d") or 50.0)
 
-            # Golden cross below threshold (default 52.0)
             max_val = params.get("kdj_max_val", 52.0)
             is_golden_cross = (kdj_k >= kdj_d) and (kdj_k <= max_val or kdj_d <= max_val) and (prev_k <= prev_d or (kdj_k - kdj_d <= 6.0))
             if not is_golden_cross:
                 return {"buy": False}
 
-            # Check weekly MA5 condition: up to current date, how many weeks closed above weekly MA5?
+            # Strictly completed weekly bars <= current_date (no future Friday leakage!)
             w_prior = df_w[df_w["date"] <= current_date]
             if len(w_prior) < 2:
                 return {"buy": False}
-            
+
             tail2 = w_prior.tail(2)
             consecutive_above_ma5 = all(
                 float(r["close"]) >= float(r.get("ma5") or r["close"])
@@ -783,38 +923,34 @@ class BacktestEngine:
             )
 
             if consecutive_above_ma5:
-                # Target price +18%, hard stop -6%
                 c_p = float(bar["close"])
                 return {
                     "buy": True,
                     "reason": f"KDJ(21)在{kdj_k:.1f}金叉<50 + 连站5周线2周",
                     "target_price": round(c_p * 1.18, 2),
-                    "stop_price": round(c_p * 0.94, 2)
+                    "stop_price": round(c_p * 0.94, 2),
                 }
             return {"buy": False}
 
-        # ---------------- 2. 米勒维尼 SEPA / 欧奈尔 VCP 枢轴临界突破战法 ----------------
         elif strategy_id == "SEPA_PIVOT_BREAKOUT":
-            breakout_period = params.get("breakout_period", 20)
-            lookback = df_d.iloc[idx_pos - breakout_period : idx_pos]
-            pivot_high = lookback["high"].max()
+            breakout_period = int(params.get("breakout_period", 20))
+            lookback = df_d.iloc[idx_pos - breakout_period: idx_pos]
+            pivot_high = float(lookback["high"].max())
 
             curr_close = float(bar["close"])
             curr_pct = float(bar.get("pct_chg") or 0.0)
             vol_ratio = float(bar.get("vol_ratio") or 1.0)
-            min_vr = params.get("min_vol_ratio", 1.4)
+            min_vr = float(params.get("min_vol_ratio", 1.4))
 
-            # Breakout of pivot high with volume and healthy gain (+1.8% ~ +5.0%)
             if curr_close > pivot_high and 1.8 <= curr_pct <= 5.2 and vol_ratio >= min_vr:
                 return {
                     "buy": True,
                     "reason": f"放量突破20日枢轴高点(量比{vol_ratio:.1f}x, 涨+{curr_pct:.1f}%)",
                     "target_price": round(curr_close * 1.12, 2),
-                    "stop_price": round(pivot_high * 0.965, 2)  # 3.5% below pivot
+                    "stop_price": round(pivot_high * 0.965, 2),
                 }
             return {"buy": False}
 
-        # ---------------- 3. 均线推土机顺势慢牛战法 ----------------
         elif strategy_id == "TREND_SURFING_MOMENTUM":
             ma5 = float(bar.get("ma5") or 0.0)
             ma10 = float(bar.get("ma10") or 0.0)
@@ -822,20 +958,18 @@ class BacktestEngine:
             close_p = float(bar["close"])
             pct_chg = float(bar.get("pct_chg") or 0.0)
 
-            # Alignment: MA5 > MA10 > MA20
             if ma5 > ma10 > ma20 and ma20 > 0:
                 bias = abs(close_p - ma5) / ma5
-                max_bias = params.get("max_bias_ma5", 0.030)
+                max_bias = float(params.get("max_bias_ma5", 0.030))
                 if bias <= max_bias and 0.5 <= pct_chg <= 3.2:
                     return {
                         "buy": True,
                         "reason": f"MA5>10>20多头爬坡，贴合MA5(乖离率{bias*100:.1f}%)",
                         "target_price": round(close_p * 1.20, 2),
-                        "stop_price": round(ma10 * 0.98, 2)
+                        "stop_price": round(ma10 * 0.98, 2),
                     }
             return {"buy": False}
 
-        # ---------------- 4. 520 经典均线趋势战法 ----------------
         elif strategy_id == "MA520_GOLDEN_CROSS":
             ma5 = float(bar.get("ma5") or 0.0)
             ma20 = float(bar.get("ma20") or 0.0)
@@ -843,13 +977,12 @@ class BacktestEngine:
             prev_ma20 = float(prev_bar.get("ma20") or 0.0)
             close_p = float(bar["close"])
 
-            # Golden cross MA5 > MA20
             if ma5 > ma20 and prev_ma5 <= prev_ma20 and ma20 > 0:
                 return {
                     "buy": True,
                     "reason": f"MA5({ma5:.2f})上穿MA20({ma20:.2f})均线金叉",
                     "target_price": round(close_p * 1.15, 2),
-                    "stop_price": round(ma20 * 0.97, 2)
+                    "stop_price": round(ma20 * 0.97, 2),
                 }
             return {"buy": False}
 
@@ -866,18 +999,17 @@ class BacktestEngine:
         bar: pd.Series
     ) -> Dict[str, Any]:
         """
-        Evaluate exit condition for active holding on current date bar.
+        Evaluate 15:00 Close-based indicator / trailing exit condition on Bar t.
+        Triggered exits are queued into pending_exits and filled at Bar t+1 Open.
         """
         close_p = float(bar["close"])
         cost_p = pos["buy_price"]
         profit_ratio = (close_p - cost_p) / cost_p
 
-        # 1. Hard maximum stop loss safeguard (any strategy)
-        hard_stop_pct = params.get("hard_stop_loss_pct", 0.07)
+        hard_stop_pct = float(params.get("hard_stop_loss_pct", 0.07))
         if profit_ratio <= -hard_stop_pct:
-            return {"exit": True, "reason": f"触及硬止损阈值 ({profit_ratio*100:+.2f}%)"}
+            return {"exit": True, "reason": f"收盘触及硬止损阈值 ({profit_ratio*100:+.2f}%)"}
 
-        # ---------------- Strategy-specific exit rules ----------------
         if strategy_id == "WEEKLY_MA5_KDJ21":
             df_w = sym_obj["weekly"]
             if not df_w.empty:
@@ -888,43 +1020,29 @@ class BacktestEngine:
                     w_ma5 = float(latest_w.get("ma5") or w_close)
                     w_ma10 = float(latest_w.get("ma10") or w_close)
 
-                    # Update if price has been above 10-week MA during holding period
                     if close_p >= w_ma10:
                         pos["was_above_ma10"] = True
 
-                    # 1. 10-week MA life line exit (only if price was previously above 10-week MA)
                     if pos.get("was_above_ma10") and close_p < w_ma10 * 0.995:
                         return {"exit": True, "reason": f"跌破10周生命线¥{w_ma10:.2f}(波段生命线离场)"}
 
-                    # 2. 5-week MA wave defense (after holding at least 2 bars)
                     if pos["bars_held"] >= 2 and close_p < w_ma5 * 0.995:
                         if profit_ratio > 0.02:
                             return {"exit": True, "reason": f"跌破5周均线¥{w_ma5:.2f}(锁定波段浮盈{profit_ratio*100:+.2f}%)"}
                         elif profit_ratio <= -0.01:
                             return {"exit": True, "reason": f"跌破5周均线¥{w_ma5:.2f}(防守离场)"}
 
-                    # 3. Trailing profit protection (if gained >= 6% and pulls back >= 3.5% from peak)
                     peak_profit = (pos["trailing_high"] - cost_p) / cost_p
                     if peak_profit >= 0.06 and close_p <= pos["trailing_high"] * 0.965:
                         return {"exit": True, "reason": f"波段最高点回撤锁定收益(浮盈{profit_ratio*100:+.2f}%)"}
 
         elif strategy_id == "SEPA_PIVOT_BREAKOUT":
-            stop_p = pos.get("stop_price")
-            target_p = pos.get("target_price")
             ma10 = float(bar.get("ma10") or 0.0)
             peak_profit = (pos["trailing_high"] - cost_p) / cost_p
 
-            if stop_p and close_p <= stop_p:
-                return {"exit": True, "reason": f"跌破枢轴防守线¥{stop_p:.2f}纪律止损"}
-
-            # Breakeven stop after +4.5% profit
             if peak_profit >= 0.045 and close_p <= cost_p * 1.002:
                 return {"exit": True, "reason": f"保本止损(曾最高浮盈+{peak_profit*100:.1f}%)"}
 
-            if target_p and close_p >= target_p:
-                return {"exit": True, "reason": f"达成SEPA目标止盈位¥{target_p:.2f}(+{profit_ratio*100:.1f}%)"}
-
-            # Trailing stop after +8% profit
             if peak_profit >= 0.08 and close_p <= pos["trailing_high"] * 0.96:
                 return {"exit": True, "reason": f"波段高点回撤跟踪止盈(+{profit_ratio*100:.1f}%)"}
 
@@ -953,35 +1071,51 @@ class BacktestEngine:
         total_ret_pct: float,
         cagr: float,
         bench_ret_pct: float,
+        benchmark_name: str,
+        pool_bench_ret_pct: float,
         win_rate: float,
         profit_loss_ratio: float,
         max_drawdown_pct: float,
         total_trades: int,
-        total_fees: float
+        total_fees: float,
+        rejected_limit_up_count: int = 0,
+        deferred_limit_down_count: int = 0,
     ) -> str:
         """Generate human-readable objective assessment report text"""
         lines = []
-        lines.append(f"### 📊 【{strategy_name}】量化实战回测诊断报告")
-        lines.append(f"- **收益表现**: 策略累计收益率 **{total_ret_pct:+.2f}%** (年化 CAGR: **{cagr:+.2f}%**)，同期基准收益率 **{bench_ret_pct:+.2f}%**，超额 Alpha: **{total_ret_pct - bench_ret_pct:+.2f}%**。")
-        lines.append(f"- **胜率与盈亏比**: 样本内执行 **{total_trades}** 笔完整闭环交易，真实胜率 **{win_rate:.1f}%**，盈亏比 **{profit_loss_ratio:.2f} : 1**。")
-        lines.append(f"- **风险与摩擦**: 最大回撤 **{max_drawdown_pct:.2f}%**，已真实扣除印花税/双边佣金/滑点冲击成本合计 **¥{total_fees:,.2f}** 元。")
-        
-        # Qualitative Verdict
+        lines.append(f"### 📊 【{strategy_name}】零未来函数(t+1开盘成交)实战回测报告")
+        lines.append(
+            f"- **收益与真实基准对比**: 策略累计收益率 **{total_ret_pct:+.2f}%** (年化 CAGR: **{cagr:+.2f}%**) | "
+            f"同期【{benchmark_name}】 **{bench_ret_pct:+.2f}%**，真实超额 Alpha: **{total_ret_pct - bench_ret_pct:+.2f}%** "
+            f"(样本池等权持有参考: {pool_bench_ret_pct:+.2f}%)。"
+        )
+        lines.append(
+            f"- **胜率与盈亏比**: 严格按【信号日收盘确认 -> 次日开盘滑点成交 + T+1】执行 **{total_trades}** 笔完整交易，"
+            f"真实胜率 **{win_rate:.1f}%**，盈亏比 **{profit_loss_ratio:.2f} : 1**。"
+        )
+        limit_note = ""
+        if rejected_limit_up_count > 0 or deferred_limit_down_count > 0:
+            limit_note = f"（其中涨停无法排板废单 {rejected_limit_up_count} 次，跌停封死顺延卖出 {deferred_limit_down_count} 次）"
+        lines.append(
+            f"- **风险与真实摩擦**: 最大回撤 **{max_drawdown_pct:.2f}%**，已扣除单边印花税/双边佣金(最低5元)/滑点合计 **¥{total_fees:,.2f}** 元{limit_note}。"
+        )
+
         if profit_loss_ratio >= 2.0 and max_drawdown_pct <= 18.0 and total_ret_pct > bench_ret_pct:
-            lines.append("> 🟢 **策略定级: 【卓越级可持续 Alpha】**。高盈亏比(>2.0)与受控回撤充分抵消了交易摩擦，符合大数定律下的正期望收益系统，可坚决实盘运用！")
+            lines.append("> 🟢 **策略定级: 【卓越级可持续 Alpha】**。在剔除当日收盘偷价偏差并对标沪深300指数后仍具显著超额收益，高盈亏比充分覆盖摩擦成本！")
         elif profit_loss_ratio >= 1.5 and total_ret_pct > 0:
-            lines.append("> 🟡 **策略定级: 【稳健级波段系统】**。盈亏比健康，但在震荡市存在摩擦磨损，建议配合大盘择时过滤震荡期。")
+            lines.append("> 🟡 **策略定级: 【稳健级波段系统】**。次日开盘成交下盈亏比依然健康，震荡期建议结合宏观风偏控制仓位。")
         else:
-            lines.append("> 🔴 **策略定级: 【需调优/摩擦侵蚀严重】**。该战法在当前回测区间胜率或盈亏比不足以覆盖交易成本，应审视离场参数或收紧开仓门槛。")
+            lines.append("> 🔴 **策略定级: 【需调优/摩擦侵蚀严重】**。在严格次日开盘成交与涨跌停约束下，超额收益不足以覆盖摩擦，建议优化止损止盈带宽。")
 
         return "\n".join(lines)
 
     @classmethod
     def _empty_backtest_result(cls, initial_capital: float, reason: str) -> Dict[str, Any]:
-        """Return fallback empty result structure"""
         return {
             "status": "warning",
             "message": reason,
+            "benchmark_name": "沪深300指数 (sh000300)",
+            "pool_benchmark_return_pct": 0.0,
             "initial_capital": initial_capital,
             "final_equity": initial_capital,
             "total_return_pct": 0.0,
@@ -1005,4 +1139,3 @@ class BacktestEngine:
             "equity_curve": [],
             "trades": []
         }
-

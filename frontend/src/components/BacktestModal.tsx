@@ -318,6 +318,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
   const equityChartOption = useMemo(() => {
     if (!result || !result.equity_curve || result.equity_curve.length < 2) return {};
 
+    const benchSeriesName = result.benchmark_name || '沪深300指数基准';
     const dates = result.equity_curve.map(p => p.date);
     const stratValues = result.equity_curve.map(p => p.equity);
     const benchValues = result.equity_curve.map(p => p.benchmark);
@@ -344,7 +345,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
             <div style="font-size:11px;padding:3px">
               <div style="font-weight:bold;color:#94A3B8;border-bottom:1px solid #334155;padding-bottom:3px;margin-bottom:4px">${p.date}</div>
               <div>策略净值: <span style="font-weight:bold;color:#818CF8;font-family:monospace">¥${p.equity.toLocaleString()} (${Number(stratGain) >= 0 ? '+' : ''}${stratGain}%)</span></div>
-              <div>基准持有: <span style="font-family:monospace;color:#94A3B8">¥${p.benchmark.toLocaleString()} (${Number(benchGain) >= 0 ? '+' : ''}${benchGain}%)</span></div>
+              <div>${benchSeriesName}: <span style="font-family:monospace;color:#94A3B8">¥${p.benchmark.toLocaleString()} (${Number(benchGain) >= 0 ? '+' : ''}${benchGain}%)</span></div>
               <div>当前回撤: <span style="font-family:monospace;color:#34D399">${p.drawdown_pct.toFixed(2)}%</span></div>
               <div>可用现金: <span style="font-family:monospace;color:#CBD5E1">¥${p.cash.toLocaleString()}</span> | 持股: ${p.position_count}只</div>
             </div>
@@ -352,7 +353,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
         }
       },
       legend: {
-        data: ['策略净值资产', '标的买入持有基准', '水下动态回撤%'],
+        data: ['策略净值资产', benchSeriesName, '水下动态回撤%'],
         textStyle: { color: '#94A3B8', fontSize: 11 },
         top: 0
       },
@@ -424,7 +425,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
           symbol: 'none'
         },
         {
-          name: '标的买入持有基准',
+          name: benchSeriesName,
           type: 'line',
           data: benchValues,
           smooth: true,
@@ -694,7 +695,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                对标主流专业量化平台：计入 T+1、0.05% 印花税、万2.5 佣金与滑点冲击成本
+                信号收盘确认→次日(t+1)开盘滑点成交 · 涨跌停与科创200股硬约束 · 对标沪深300真实指数基准
               </p>
             </div>
           </div>
@@ -1081,7 +1082,7 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
                     </span>
                   </div>
                   <span className="text-[10px] text-slate-500 font-mono">
-                    基准年化: {result.benchmark_return_pct}%
+                    沪深300同期: {result.benchmark_return_pct >= 0 ? `+${result.benchmark_return_pct}%` : `${result.benchmark_return_pct}%`}
                   </span>
                 </div>
 

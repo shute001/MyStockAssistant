@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler()
 
 async def run_daily_portfolio_analysis():
-    """Daily post-market auto-analysis task running at 15:15"""
+    """Daily post-market auto-analysis task running at 15:15 on open trading days"""
+    if not MarketDataService.is_trading_day():
+        logger.info("Skipping daily portfolio analysis: today is a non-trading holiday/weekend.")
+        return
     logger.info("Starting daily automated post-market stock analysis task...")
     db = SessionLocal()
     try:
@@ -90,7 +93,10 @@ async def run_condition_check():
         db.close()
 
 async def run_premarket_macro_briefing(push_wechat: bool = True):
-    """Daily pre-market global overnight & China/US policy briefing running at 08:35 Mon-Fri"""
+    """Daily pre-market global overnight & China/US policy briefing running at 08:35 on open trading days"""
+    if not MarketDataService.is_trading_day():
+        logger.info("Skipping pre-market briefing: today is a non-trading holiday/weekend.")
+        return
     logger.info("Starting daily 08:35 pre-market global & policy briefing task...")
     db = SessionLocal()
     try:
