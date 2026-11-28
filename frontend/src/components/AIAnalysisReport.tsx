@@ -8,6 +8,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AnalysisReportItem, LLMConfigItem } from '../types';
 import { AIConditionCard } from './AIConditionCard';
+import { ActionProposalCards, extractActionProposals } from './ActionProposalCards';
 import axios from 'axios';
 
 interface AIAnalysisReportProps {
@@ -168,6 +169,10 @@ export const AIAnalysisReport: React.FC<AIAnalysisReportProps> = ({
   };
 
   const displayedContent = selectedHistoryReport ? selectedHistoryReport.content_md : streamContent;
+  const { cleanContent: cleanReportContent, paperProposals, mirrorProposals } = React.useMemo(
+    () => extractActionProposals(displayedContent || ''),
+    [displayedContent]
+  );
 
   return (
     <div className={`relative transition-all ${
@@ -655,8 +660,12 @@ export const AIAnalysisReport: React.FC<AIAnalysisReportProps> = ({
                     hr: () => <hr className="my-6 border-slate-800/80" />
                   }}
                 >
-                  {displayedContent}
+                  {cleanReportContent}
                 </ReactMarkdown>
+                <ActionProposalCards
+                  paperProposals={paperProposals}
+                  mirrorProposals={mirrorProposals}
+                />
               </div>
             )}
           </div>

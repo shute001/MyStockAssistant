@@ -34,7 +34,7 @@ def auto_sync_screener_recommendations_to_watchlist(db: Session, report_text: st
     """
     from services.screener_tracker import ScreenerTrackerService
 
-    picks = ScreenerTrackerService.extract_structured_picks(report_text, candidate_items, scope=scope)
+    picks = ScreenerTrackerService.extract_structured_picks(report_text, candidate_items, scope=scope, db=db)
     added_items = []
     now_str = bj_now().strftime("%m-%d %H:%M")
 
@@ -105,126 +105,42 @@ async def create_screener_stream_response(
 
 
     import asyncio
-
-
-    import random
-
-
+    import datetime
     from concurrent.futures import ThreadPoolExecutor
-
-
-    watchlists = db.query(Watchlist).all()
-
-
-    positions = db.query(Position).filter(Position.current_volume > 0).all()
-
-
-    stocks_db = db.query(Stock).all()
-
-
-    all_stocks = {s.symbol: s.name for s in stocks_db}
-
-
-    stock_industry_map = {s.symbol: (s.industry or "通用行业") for s in stocks_db}
-
-
-    symbols_map = {}
-
-
-    for w in watchlists:
-
-
-        symbols_map[w.symbol] = w.category or "自选股"
-
-
-    for p in positions:
-
-
-        if p.symbol not in symbols_map:
-
-
-            symbols_map[p.symbol] = "持仓股"
-
+    from services.core_universe import CoreUniverseService
+    from services.quant_strategies import QuantStrategyEngine
+    from services.portfolio_risk import PositionSizingCalculator
 
     macro_context = MarketDataService.get_market_macro_context()
 
-
-    local_pool_count = len(symbols_map)
-    market_leaders_added = 0
-    market_leaders_source = ""
-
-    # P1-1: Dynamically inject full-market active sector leaders to break out of closed watchlist echo chamber
-    if include_market_leaders:
-        try:
-            active_leaders = MarketDataService.get_market_active_leaders(limit=24)
-            for ld in active_leaders:
-                l_sym = ld["symbol"]
-                if ld.get("name"):
-                    all_stocks[l_sym] = ld["name"]
-                ld_ind = ld.get("industry") or "活跃主线"
-                if ld_ind and stock_industry_map.get(l_sym, "通用行业") in ("通用行业", "", None):
-                    stock_industry_map[l_sym] = ld_ind
-                if l_sym not in symbols_map:
-                    symbols_map[l_sym] = f"🌐 全市场领涨活水 ({ld_ind})"
-                    market_leaders_added += 1
-                    if not market_leaders_source and ld.get("source"):
-                        market_leaders_source = ld["source"]
-        except Exception as e:
-            logger.warning(f"Failed injecting market active leaders: {e}")
-
-        # Ensure core broad/dividend/sector ETFs exist in pool when user has very few ETFs
-        existing_etf_cnt = sum(1 for s in symbols_map if s.startswith(("51", "56", "58", "159", "16")))
-        if existing_etf_cnt < 4 and (scope or "ALL") in ("ALL", "LONG_TERM_ETF", "MID_TERM"):
-            core_etf_seeds = [
-                ("510300", "沪深300核心宽基ETF"),
-                ("512890", "红利低波高股息防御ETF"),
-                ("512480", "半导体硬科技行业ETF"),
-                ("159915", "创业板成长宽基ETF"),
-            ]
-            for e_sym, e_desc in core_etf_seeds:
-                if e_sym not in symbols_map:
-                    symbols_map[e_sym] = f"🌐 核心配置ETF池 ({e_desc})"
-
-    # If candidate pool is too small (< 4), automatically add market hot sector representative core ETFs/stocks
-
-
-    if len(symbols_map) < 4:
-
-
-        hot_defaults = [
-
-
-            ("512480", "半导体芯片主线"),
-
-
-            ("159883", "医疗器械医药主线"),
-
-
-            ("002475", "果链消费电子核心龙头"),
-
-
-            ("688981", "科创半导体龙头"),
-
-
-            ("601127", "新能源汽车主线龙头"),
-
-
-            ("512690", "消费高股息红利ETF")
-
-
-        ]
-
-
-        for h_sym, h_cat in hot_defaults:
-
-
-            if h_sym not in symbols_map:
-
-
-                symbols_map[h_sym] = f"全市场热门主线 ({h_cat})"
-
-
+    # Phase 1: Assemble Hybrid Core Universe (Positions + Watchlist + CSI300/CSI500 Core + 30 Core ETFs + Top 80 Active Leaders)
+    uni = CoreUniverseService.get_hybrid_candidate_universe(
+        db=db,
+        include_market_leaders=bool(include_market_leaders),
+        active_limit=80,
+    )
+    symbols_map = uni["symbols_map"]
+    all_stocks = uni["name_map"]
+    stock_industry_map = uni["industry_map"]
+    positions_syms = uni["position_syms"]
+    u_stats = uni["stats"]
+    local_pool_count = u_stats["local_pool_count"]
+    core_pool_added = u_stats["core_pool_added"]
+    market_leaders_added = u_stats["market_leaders_added"]
     total_candidates = len(symbols_map)
+
+    # In explore mode, rotate out symbols already recommended in the last 3 days (deterministic, NO random score noise!)
+    recently_recommended_syms = set()
+    if explore or seed is not None:
+        try:
+            from database import ScreenerRecommendationRecord
+            cutoff_3d = (bj_now() - datetime.timedelta(days=3)).strftime("%Y-%m-%d")
+            recent_rows = db.query(ScreenerRecommendationRecord.symbol).filter(
+                ScreenerRecommendationRecord.recommend_date >= cutoff_3d
+            ).all()
+            recently_recommended_syms = {r[0] for r in recent_rows}
+        except Exception:
+            recently_recommended_syms = set()
 
 
         # 1. Fetch dynamic strategy weights and fused status from StrategyWeightRecord
@@ -239,55 +155,80 @@ async def create_screener_stream_response(
     fused_weights = [w for w in strategy_weights if not w.is_active]
 
 
-    # 2. Fetch dynamic quantitative funnel config from ScreenerStrategyConfig
+    # 2. Fetch per-mode dynamic quantitative funnel configs from ScreenerTrackerService
+    from services.screener_tracker import ScreenerTrackerService
 
+    short_cfg = ScreenerTrackerService.get_mode_strategy_config(db, "SHORT_TERM")
+    mid_cfg = ScreenerTrackerService.get_mode_strategy_config(db, "MID_TERM")
+    long_cfg = ScreenerTrackerService.get_mode_strategy_config(db, "LONG_TERM")
+    dca_cfg = ScreenerTrackerService.get_mode_strategy_config(db, "ETF_DCA")
 
-    funnel_cfg = db.query(ScreenerStrategyConfig).filter(ScreenerStrategyConfig.config_key == "CURRENT_FUNNEL_CONFIG").first()
-
-
-    dyn_min_amount_wan = funnel_cfg.min_amount_wan if funnel_cfg else 2000.0
-
-
-    dyn_min_etf_amount_wan = funnel_cfg.min_etf_amount_wan if funnel_cfg else 1000.0
-
-
-    dyn_require_weekly_ma20 = funnel_cfg.require_weekly_ma20 if funnel_cfg else True
-
+    scope_u = str(scope or "ALL").upper()
+    if scope_u == "SHORT_TERM":
+        dyn_min_amount_wan = float(short_cfg.get("min_amount_wan") or 3000.0)
+    elif scope_u == "MID_TERM":
+        dyn_min_amount_wan = float(mid_cfg.get("min_amount_wan") or 2000.0)
+    elif scope_u == "LONG_TERM_ETF":
+        dyn_min_amount_wan = float(long_cfg.get("min_amount_wan") or 1500.0)
+    else:
+        dyn_min_amount_wan = min(
+            float(short_cfg.get("min_amount_wan") or 3000.0),
+            float(mid_cfg.get("min_amount_wan") or 2000.0),
+            float(long_cfg.get("min_amount_wan") or 1500.0),
+        )
+    dyn_min_etf_amount_wan = float(dca_cfg.get("min_etf_amount_wan") or 1000.0)
+    dyn_require_weekly_ma20_mid = bool(mid_cfg.get("require_weekly_ma20", True))
+    dyn_short_low = float(short_cfg.get("short_momentum_low") if short_cfg.get("short_momentum_low") is not None else 2.0)
+    dyn_short_high = float(short_cfg.get("short_momentum_high") if short_cfg.get("short_momentum_high") is not None else 6.5)
+    strategy_weights_map = {
+        w.strategy_id: {"weight": w.weight, "is_active": w.is_active, "win_rate": w.win_rate}
+        for w in strategy_weights
+    }
 
     # 3. Dynamic directives injected into user_rules_text
+    fused_warning_lines = [
+        f"- 🚫 **【严禁推荐·风控熔断战法】{w.strategy_name}**: 近期实盘跟踪胜率仅 {w.win_rate}% 触发熔断暂停，本次严禁推选该战法下的任何标的！"
+        for w in fused_weights
+    ]
+    boosted_lines = [
+        f"- 🌟 **【高胜率重点推荐战法】{w.strategy_name}**: 近期实盘胜率达 {w.win_rate}%（权重 {w.weight}），优先重点推选符合此战法的标的！"
+        for w in active_weights
+        if w.weight >= 65
+    ]
 
-
-    fused_warning_lines = [f"- 🚫 **【严禁推荐·风控熔断战法】{w.strategy_name}**: 近期实盘跟踪胜率仅 {w.win_rate}% 触发熔断暂停，本次严禁推选该战法下的任何标的！" for w in fused_weights]
-
-
-    boosted_lines = [f"- 🌟 **【高胜率重点推荐战法】{w.strategy_name}**: 近期实盘胜率达 {w.win_rate}%（权重 {w.weight}），优先重点推选符合此战法的标的！" for w in active_weights if w.weight >= 65]
-
-
-    evolution_directives = "## 🧬 经过【实盘胜率自进化系统】动态自适应调优的战法去留准则（必须严格执行）：\n"
-
-
+    evolution_directives = "## 🧬 经过【分层闭环自进化系统】动态自适应调优的战法与分账本参数准则（必须严格执行）：\n"
     if fused_warning_lines:
-
-
         evolution_directives += "\n".join(fused_warning_lines) + "\n"
-
-
     else:
-
-
         evolution_directives += "- 暂无熔断战法，全体系战法正常运行\n"
-
-
     if boosted_lines:
-
-
         evolution_directives += "\n".join(boosted_lines) + "\n"
 
+    # Inject weekly MA20 hard veto ONLY for MID_TERM (NEVER for LONG_TERM high-dividend or ETF_DCA!)
+    if dyn_require_weekly_ma20_mid and scope_u in ("ALL", "MID_TERM"):
+        evolution_directives += (
+            "- ⚠️ **【中线波段生命线风控硬指标（仅限中线层 MID_TERM）】**: "
+            "中线波段标的必须站稳周K线 MA20 生命线且周 MACD 无死叉，否则一票否决；"
+            "注意此周线MA20硬过滤【严禁】套用于长线高股息价值股（LONG_TERM）与低百分位 ETF 定投（ETF_DCA）！\n"
+        )
 
-    if dyn_require_weekly_ma20:
-
-
-        evolution_directives += "- ⚠️ **【生命线风控硬指标】**: 周K线位于 MA20 生命线下方或周 MACD 死叉的标的，一票否决严禁入选！\n"
+    # Inject live evolved per-mode SL/TP & discipline parameters to truly close the evolution loop
+    evolution_directives += (
+        "### 🎛️ 四账本实盘生效风控参数（选股给止损/目标价时请严格对齐）：\n"
+        f"- ⚡ **短线账本 (v{short_cfg['evolution_version']})**: "
+        f"默认硬止损 **{short_cfg['default_stop_loss_pct']}%** / 目标止盈 **+{short_cfg['default_take_profit_pct']}%** / "
+        f"破 MA{short_cfg['exit_ma_period']} 或 {short_cfg['max_holding_bars']} 交易日时间止损 / "
+        f"日内动量优选区间 +{dyn_short_low}% ~ +{dyn_short_high}%（成交额 ≥ ¥{int(short_cfg['min_amount_wan'])}万）\n"
+        f"- 📈 **中线账本 (v{mid_cfg['evolution_version']})**: "
+        f"默认硬止损 **{mid_cfg['default_stop_loss_pct']}%** / 目标止盈 **+{mid_cfg['default_take_profit_pct']}%** / "
+        f"破 MA{mid_cfg['exit_ma_period']} 或 {mid_cfg['max_holding_bars']} 交易日波段周期（成交额 ≥ ¥{int(mid_cfg['min_amount_wan'])}万）\n"
+        f"- 🏛️ **长线账本 (v{long_cfg['evolution_version']})**: "
+        f"默认宽止损 **{long_cfg['default_stop_loss_pct']}%** / 目标止盈 **+{long_cfg['default_take_profit_pct']}%** / "
+        f"破 MA{long_cfg['exit_ma_period']} 复检（逆周期高股息/低波价值，不受周MA20一票否决限制）\n"
+        f"- 🛡️ **ETF定投账本 (v{dca_cfg['evolution_version']})**: "
+        f"**永久零硬止损**（`stop_loss_price` 必须为 `null`）/ 仅在3年历史百分位 ≤ **{dca_cfg['max_entry_pct']}%** 分批吸筹 / "
+        f"上升通道三档止盈（一档 **+{int(round(float(dca_cfg['tp1_pct']) * 100))}%**、二档 **+{int(round(float(dca_cfg['tp2_pct']) * 100))}%**）\n"
+    )
 
 
     # Decouple dual-track: Screener receives objective Master Playbooks + dynamic evolution rules
@@ -368,9 +309,9 @@ async def create_screener_stream_response(
 
 
         pool_source_desc = (
-            f"本地自选/持仓 **{local_pool_count}** 只 + 动态寻猎全市场领涨活水龙头 **{market_leaders_added}** 只"
-            if include_market_leaders and market_leaders_added > 0
-            else f"本地自选/持仓池 **{total_candidates}** 只"
+            f"本地自选/持仓 **{local_pool_count}** 只 + 沪深300/中证500/核心ETF池 **{core_pool_added}** 只 + 全市场活跃活水 **{market_leaders_added}** 只"
+            if include_market_leaders
+            else f"本地自选/持仓 **{local_pool_count}** 只 + 沪深300/中证500/核心ETF池 **{core_pool_added}** 只"
         )
         yield f"> 📡 **智能选股 Agent 已启动{mode_tag}【{active_label}】**：正在利用并发量化引擎扫描全量 **{total_candidates}** 只候选标的（{pool_source_desc}）的 PE/PB/ROE 估值基本面、主力资金流、1 年周期均线与多周期量价指标...\n\n"
 
@@ -519,248 +460,63 @@ async def create_screener_stream_response(
 
 
             filtered_stock_syms = [s for s in stock_syms if is_eligible_candidate(s, False)]
-
-
             filtered_etf_syms = [s for s in etf_syms if is_eligible_candidate(s, True)]
 
+            # Deterministic rotation in explore mode: deprioritize recently recommended stocks (never fall back to ST/limit-down!)
+            if recently_recommended_syms and len(filtered_stock_syms) > 25:
+                non_recent = [s for s in filtered_stock_syms if s not in recently_recommended_syms or s in positions_syms]
+                if len(non_recent) >= 15:
+                    filtered_stock_syms = non_recent
 
-            # If filtering was too strict, fallback to original lists
-
-
-            if len(filtered_stock_syms) < 10:
-
-
-                filtered_stock_syms = stock_syms
-
-
-            if len(filtered_etf_syms) < 4:
-
-
-                filtered_etf_syms = etf_syms
-
-
-            # Set up deterministic or exploratory random generator
-
-
-            rng = random.Random(seed if seed is not None else (random.randint(1, 10000000) if explore else 42))
-
-
-            # --- Rule B: Multi-Factor Quant Scoring ---
-
+            # --- Rule B: Multi-Factor Quant Pre-Scoring (Stage 1: Snapshot Funnel -> Top ~45 for Deep K-Line Strategy Engine) ---
 
             def calc_short_term_score(sym: str) -> float:
-
-
                 q = quotes_map.get(sym, {})
-
-
                 pct = float(q.get("pct_chg_num") or 0.0)
-
-
                 amt_yi = float(q.get("amount_yi") or 0.0)
 
-
-                
-
-
-                # 1. Price Momentum Score (max 60)
-
-
-                # Golden breakout & divergence zone: +2.0% ~ +6.5%
-
-
-                if 2.0 <= pct <= 6.5:
-
-
-                    m_score = 60.0
-
-
-                elif 0.5 <= pct < 2.0:
-
-
-                    m_score = 48.0
-
-
-                elif -2.5 <= pct < 0.5:
-
-
-                    m_score = 44.0  # Healthy pullback
-
-
-                elif 6.5 < pct <= 9.2:
-
-
-                    m_score = 32.0  # Chasing high caution
-
-
-                elif pct > 9.2:
-
-
-                    m_score = 15.0  # Locked limit-up, difficult to buy
-
-
+                if dyn_short_low <= pct <= dyn_short_high:
+                    m_score = 55.0
+                elif 0.5 <= pct < dyn_short_low:
+                    m_score = 46.0
+                elif -2.0 <= pct < 0.5:
+                    m_score = 42.0
+                elif dyn_short_high < pct <= 9.2:
+                    m_score = 28.0
                 else:
-
-
-                    m_score = 10.0  # Breakdown / weak
-
-
-                    
-
-
-                # 2. Liquidity & High-Elasticity Volume Score (max 40)
-
-
-                # 1.5亿~25亿 is the golden elasticity sweet-spot for swing & momentum trades
-
+                    m_score = 12.0
 
                 if 2.0 <= amt_yi <= 25.0:
-
-
-                    l_score = 40.0
-
-
+                    l_score = 35.0
                 elif amt_yi > 25.0:
-
-
-                    l_score = 34.0  # Mega-cap, slightly lower momentum beta
-
-
-                elif 1.0 <= amt_yi < 2.0:
-
-
                     l_score = 30.0
-
-
-                elif 0.5 <= amt_yi < 1.0:
-
-
-                    l_score = 22.0
-
-
+                elif 1.0 <= amt_yi < 2.0:
+                    l_score = 26.0
                 else:
-
-
-                    l_score = 10.0
-
-
-                # 3. Dynamic exploration bonus in explore mode (max 15.0)
-
-
-                exp_bonus = rng.uniform(0.0, 15.0) if (explore or seed is not None) else 0.0
-
+                    l_score = 14.0
 
                 turn_r = float(q.get("turnover_rate") or 0.0)
-                turn_adj = 8.0 if 3.0 <= turn_r <= 18.0 else (-10.0 if turn_r > 30.0 else (-5.0 if 0 < turn_r < 0.6 else 0.0))
+                turn_adj = 8.0 if 2.0 <= turn_r <= 15.0 else (-10.0 if turn_r > 28.0 else (-4.0 if 0 < turn_r < 0.5 else 0.0))
                 inflow_w = fundamentals_map.get(sym, {}).get("main_net_inflow_wan")
                 flow_adj = 8.0 if (inflow_w is not None and inflow_w >= 3000) else (-8.0 if (inflow_w is not None and inflow_w <= -5000) else 0.0)
-                return m_score + l_score + turn_adj + flow_adj + exp_bonus
-
+                return m_score + l_score + turn_adj + flow_adj
 
             def calc_mid_term_score(sym: str) -> float:
-
-
                 q = quotes_map.get(sym, {})
-
-
                 pct = float(q.get("pct_chg_num") or 0.0)
-
-
                 amt_yi = float(q.get("amount_yi") or 0.0)
-
-
                 mcap_yi = float(q.get("market_cap_yi") or 0.0)
+                div_y = q.get("dividend_yield_ttm")
 
-
-                
-
-
-                # Steady trend momentum (max 50)
-
-
-                if 1.0 <= pct <= 6.0:
-
-
-                    m_score = 50.0
-
-
-                elif 0.0 <= pct < 1.0:
-
-
+                if 0.5 <= pct <= 5.5:
+                    m_score = 45.0
+                elif -1.8 <= pct < 0.5:
                     m_score = 38.0
-
-
-                elif -2.0 <= pct < 0.0:
-
-
-                    m_score = 32.0
-
-
                 else:
+                    m_score = 22.0
 
-
-                    m_score = 20.0
-
-
-                    
-
-
-                # Capital depth & market cap (max 50)
-
-
-                cap_score = 0.0
-
-
-                if mcap_yi >= 300.0:
-
-
-                    cap_score += 25.0
-
-
-                elif mcap_yi >= 100.0:
-
-
-                    cap_score += 20.0
-
-
-                elif mcap_yi >= 30.0:
-
-
-                    cap_score += 15.0
-
-
-                else:
-
-
-                    cap_score += 10.0
-
-
-                if amt_yi >= 5.0:
-
-
-                    cap_score += 25.0
-
-
-                elif amt_yi >= 2.0:
-
-
-                    cap_score += 20.0
-
-
-                elif amt_yi >= 0.8:
-
-
-                    cap_score += 14.0
-
-
-                else:
-
-
-                    cap_score += 8.0
-
-
-                exp_bonus = rng.uniform(0.0, 12.0) if (explore or seed is not None) else 0.0
-
+                cap_score = (25.0 if mcap_yi >= 300.0 else (20.0 if mcap_yi >= 100.0 else (15.0 if mcap_yi >= 30.0 else 8.0)))
+                cap_score += (22.0 if amt_yi >= 5.0 else (18.0 if amt_yi >= 2.0 else (12.0 if amt_yi >= 0.8 else 6.0)))
 
                 f_info = fundamentals_map.get(sym, {})
                 roe_v = f_info.get("roe")
@@ -769,35 +525,22 @@ async def create_screener_stream_response(
                 if roe_v is not None:
                     fund_adj += 10.0 if roe_v >= 12.0 else (6.0 if roe_v >= 8.0 else (-18.0 if roe_v < 0 else 0.0))
                 if pe_v is not None:
-                    fund_adj += 8.0 if (0 < pe_v <= 35.0) else (-25.0 if pe_v < 0 else (-8.0 if pe_v > 100.0 else 0.0))
+                    fund_adj += 8.0 if (0 < pe_v <= 30.0) else (-25.0 if pe_v < 0 else (-8.0 if pe_v > 90.0 else 0.0))
+                if div_y is not None and float(div_y) >= 3.5:
+                    fund_adj += 14.0 if m_regime == "RISK_OFF" else 6.0
                 sym_ind = stock_industry_map.get(sym, "")
                 if sym_ind and any(pk in sym_ind or sym_ind in pk for pk in bullish_policy_kws):
                     fund_adj += 8.0
-                return m_score + cap_score + fund_adj + exp_bonus
+                return m_score + cap_score + fund_adj
 
-
-            core_broad_etfs = {"510300", "510500", "560510", "159915", "588000", "513180", "512690", "512880", "159949", "512480"}
-
+            core_broad_etfs = {"510300", "510500", "560510", "159915", "588000", "513180", "512890", "510880", "518880", "512480"}
 
             def calc_etf_score(sym: str) -> float:
-
-
                 q = quotes_map.get(sym, {})
-
-
                 amt_yi = float(q.get("amount_yi") or 0.0)
-
-
-                base_score = 55.0 if sym in core_broad_etfs else 35.0
-
-
+                base_score = 55.0 if sym in core_broad_etfs else 38.0
                 l_score = 45.0 if amt_yi >= 5.0 else (35.0 if amt_yi >= 1.5 else 20.0)
-
-
-                exp_bonus = rng.uniform(0.0, 18.0) if (explore or seed is not None) else 0.0
-
-
-                return base_score + l_score + exp_bonus
+                return base_score + l_score
 
 
             short_pool = sorted(filtered_stock_syms, key=calc_short_term_score, reverse=True)
@@ -1149,19 +892,80 @@ async def create_screener_stream_response(
             ]
 
 
-            watchlist_items = await asyncio.gather(*tasks)
+            raw_items = await asyncio.gather(*tasks)
 
+        # Strictly drop any candidate whose authentic K-line was unavailable (never feed mock/broken data to LLM!)
+        watchlist_items = [it for it in raw_items if it and not it.get("error") and not it.get("data_unavailable")]
+        if not watchlist_items:
+            yield "⚠️ **数据校验拦截**: 当前未能拉取到有效真实 K 线行情数据，已拦截模拟数据，请检查网络或稍后重试。"
+            return
 
-        yield f"> 🧠 **量化行情、权威公告与财联社电报全量核验就绪**！正在融合【消息面避雷/催化 + 日/周/月K多周期共振】严选建仓标的...\n\n---\n\n"
-
+        # Phase 1 & 2: Cross-sectional RPS/Vol/PE ranking + 4 Unified Deterministic Strategies + ATR Risk-Based Sizing
+        CoreUniverseService.compute_cross_sectional_ranks(watchlist_items)
 
         from routers.account import get_account_fund_summary
-
-
         account_fund_info = get_account_fund_summary(db)
+        total_assets_val = float(account_fund_info.get("total_assets") or 200000.0)
+        avail_cash_val = float(account_fund_info.get("available_cash") or 0.0)
+        raw_pos_ratio = str(account_fund_info.get("position_ratio") or "0").replace("%", "").strip()
+        try:
+            curr_pos_ratio_pct = float(raw_pos_ratio)
+        except Exception:
+            curr_pos_ratio_pct = 0.0
+
+        matched_cnt = 0
+        for item in watchlist_items:
+            sig = QuantStrategyEngine.evaluate_screener_candidate(
+                item,
+                macro_regime=m_regime,
+                strategy_weights_map=strategy_weights_map,
+            )
+            item["quant_signal"] = sig
+            if sig:
+                matched_cnt += 1
+            item["order_sizing_plan"] = PositionSizingCalculator.calculate_order_plan(
+                symbol=item["symbol"],
+                entry_price=float(item.get("current_price") or 0.0),
+                atr14=float(item.get("atr14") or 0.0),
+                total_assets=total_assets_val,
+                available_cash=avail_cash_val,
+                current_position_ratio_pct=curr_pos_ratio_pct,
+                macro_score=m_score,
+                macro_regime=m_regime,
+                custom_stop_price=sig.get("stop_loss_price") if sig else None,
+                is_etf=bool(item.get("is_etf")),
+            )
+
+        # Rank deterministic strategy hits to the front and cap LLM payload to Top 22 highest-quality candidates
+        watchlist_items.sort(
+            key=lambda x: (
+                1 if (x.get("quant_signal") and not x.get("has_hard_risk_flag")) else 0,
+                float((x.get("quant_signal") or {}).get("score") or 0.0),
+                float((x.get("quant_metrics") or {}).get("rps_60") or 0.0),
+            ),
+            reverse=True,
+        )
+        watchlist_items = watchlist_items[:22]
+
+        macro_gate = PositionSizingCalculator.get_macro_position_gate(m_score, m_regime)
+        yield (
+            f"> 🧠 **确定性量化策略与 ATR 以损定量完成**：有效核验 **{len(watchlist_items)}** 只真实 K 线标的，"
+            f"命中 4 大核心量化策略 **{matched_cnt}** 只（{macro_gate['guidance']}）。"
+            f"正在由 AI 复核公告排雷并生成最终精选报告...\n\n---\n\n"
+        )
 
 
         # 4. Construct prompt and stream LLM response
+        blackboard_context = ""
+        if db is not None:
+            try:
+                from services.context_hub import SystemContextHub
+                # Dual-track hygiene: consumer="SCREENER" only receives objective 4-account slot availability,
+                # cross-sleeve sector concentration warnings, and active/fused strategy weights (zero personal self-blame).
+                blackboard_context = SystemContextHub.format_blackboard_for_prompt(db, consumer="SCREENER")
+            except Exception as bb_err:
+                logger.warning(f"SystemContextHub blackboard skipped in screener: {bb_err}")
+                blackboard_context = ""
 
 
         prompt = MultiLLMEngine.build_stock_screener_prompt(
@@ -1179,7 +983,10 @@ async def create_screener_stream_response(
             account_fund_info=account_fund_info,
 
 
-            scope=scope
+            scope=scope,
+
+
+            blackboard_context=blackboard_context
 
 
         )
@@ -1274,30 +1081,36 @@ async def create_screener_stream_response(
 
 
         # Auto record structured recommendation snapshots for performance tracking & self-evolution
-
-
+        # CRITICAL: pass raw_report_text (containing ```screener_picks JSON block), NOT stripped report_text!
         from services.screener_tracker import ScreenerTrackerService
 
-
         ScreenerTrackerService.record_recommendations_from_report(
-
-
             db=db,
-
-
             report_id=report.id,
-
-
-            report_text=report_text,
-
-
+            report_text=raw_report_text,
             candidate_items=watchlist_items,
-
-
-            scope=scope or "ALL"
-
-
+            scope=scope or "ALL",
+            macro_regime=m_regime,
         )
+
+        # Auto-open Track 1 virtual stock swing paper positions (skips ETF DCA candidates)
+        try:
+            from services.stock_paper_engine import StockPaperEngine
+
+            structured_picks = ScreenerTrackerService.extract_structured_picks(
+                raw_report_text,
+                watchlist_items,
+                scope=scope or "ALL",
+                macro_regime=m_regime,
+                db=db,
+            )
+            StockPaperEngine.auto_open_from_screener_picks(
+                db=db,
+                picks=structured_picks,
+                macro_regime=m_regime,
+            )
+        except Exception as paper_err:
+            logger.warning(f"Track 1 StockPaperEngine auto-open skipped: {paper_err}")
 
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

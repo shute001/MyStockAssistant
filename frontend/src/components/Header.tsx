@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { TrendingUp, Cpu, Settings, RefreshCw, BarChart2, Brain, Search, Palette, Check, Bell } from 'lucide-react';
+import { TrendingUp, Cpu, Settings, RefreshCw, BarChart2, Brain, Search, Palette, Check, Bell, Shield } from 'lucide-react';
 import { LLMConfigItem, ThemeId, ThemeOption } from '../types';
 
 interface HeaderProps {
@@ -14,6 +14,7 @@ interface HeaderProps {
   onThemeChange?: (theme: ThemeId) => void;
   unreadAlertCount?: number;
   onOpenAlerts?: () => void;
+  onOpenEtfDcaPaper?: () => void;
 }
 
 const THEME_OPTIONS: ThemeOption[] = [
@@ -86,7 +87,8 @@ export const Header: React.FC<HeaderProps> = ({
   currentTheme = 'indigo',
   onThemeChange,
   unreadAlertCount = 0,
-  onOpenAlerts
+  onOpenAlerts,
+  onOpenEtfDcaPaper
 }) => {
   const [isThemeOpen, setIsThemeOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
@@ -175,6 +177,18 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Global Search & Actions */}
         <div className="flex items-center space-x-2 sm:space-x-2.5">
+          {/* Unified 4-Account Multi-Sleeve Paper Center Button */}
+          {onOpenEtfDcaPaper && (
+            <button
+              onClick={onOpenEtfDcaPaper}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 hover:text-emerald-100 text-xs font-bold transition-all shadow-sm cursor-pointer"
+              title="打开四账户虚拟模拟盘 & 分层进化中心（短线 / 中线 / 长线 / ETF定投）"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">四账模拟盘</span>
+            </button>
+          )}
+
           {/* Quick Search Button */}
           {onOpenSearch && (
             <button

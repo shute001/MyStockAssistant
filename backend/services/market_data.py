@@ -435,6 +435,8 @@ class MarketDataService:
                         pe_ttm = cls._safe_float(parts[52], None) if len(parts) > 52 else None
                         pe_static = cls._safe_float(parts[53], None) if len(parts) > 53 else None
                         stype = parts[61].strip() if len(parts) > 61 else ""
+                        raw_div = cls._safe_float(parts[64], None) if len(parts) > 64 else None
+                        dividend_yield_ttm = round(raw_div, 2) if (raw_div is not None and 0.0 < raw_div <= 25.0) else None
 
                         is_etf_code = code.startswith(("51", "159", "56", "58", "15", "16", "501"))
                         if is_etf_code and pb_val == 0.0:
@@ -464,6 +466,7 @@ class MarketDataService:
                             "pe_ttm": pe_ttm if pe_ttm is not None else pe_dynamic,
                             "pe_static": pe_static,
                             "pb": pb_val,
+                            "dividend_yield_ttm": dividend_yield_ttm,
                             "float_market_cap_yi": float_mcap_yi,
                             "market_cap_yi": mcap_yi,
                             "limit_up_price": limit_up if (limit_up and limit_up > 0) else None,
@@ -855,7 +858,7 @@ class MarketDataService:
         }
 
     @classmethod
-    def _fetch_remote_kline(cls, symbol: str, days: int = 365) -> pd.DataFrame:
+    def _fetch_remote_kline(cls, symbol: str, days: int = 365, allow_mock: bool = False) -> pd.DataFrame:
         """Fetch forward-split-adjusted (qfq) daily K-lines with accurate turnover & percentage change"""
         symbol = cls.format_symbol(symbol)
         df = pd.DataFrame()
@@ -956,8 +959,16 @@ class MarketDataService:
             except Exception as e:
                 logger.error(f"Error fetching Tencent K-line for {symbol}: {e}")
 
-        # 3. Tertiary Fallback: realistic mock if completely offline
+        # 3. Tertiary Fallback: strictly refuse synthetic mock K-lines unless explicitly allowed
         if df.empty:
+            if not allow_mock:
+                cls._kline_health = {
+                    "status": "unavailable",
+                    "source": "None",
+                    "updated_at": cls._now_text(),
+                    "message": f"无法获取 {symbol} 真实K线，已拦截模拟数据"
+                }
+                return pd.DataFrame()
             df = cls._generate_mock_kline(symbol, days)
             df.attrs["is_mock"] = True
             cls._kline_health = {
@@ -1077,7 +1088,151 @@ class MarketDataService:
         # 6. Volume MA & Volume Ratio (vol_ratio = Vol / Vol_MA5)
         df["vol_ma5"] = df["volume"].rolling(window=5).mean().round(0)
         df["vol_ma10"] = df["volume"].rolling(window=10).mean().round(0)
+        df["vol_ma20"] = df["volume"].rolling(window=20).mean().round(0)
         df["vol_ratio"] = (df["volume"] / (df["vol_ma5"] + 1e-8)).round(2)
+
+        # 7. True Range & ATR(14) + Momentum Returns (for RPS & Volatility-Adjusted Stops)
+        prev_c = df["close"].shift(1)
+        tr = pd.concat([
+            (df["high"] - df["low"]).abs(),
+            (df["high"] - prev_c).abs(),
+            (df["low"] - prev_c).abs(),
+        ], axis=1).max(axis=1)
+        df["atr14"] = tr.rolling(window=14, min_periods=5).mean().round(3)
+        df["atr_pct"] = (df["atr14"] / (df["close"] + 1e-8) * 100.0).round(2)
+        df["ret_20"] = (df["close"].pct_change(20) * 100.0).round(2)
+        df["ret_60"] = (df["close"].pct_change(60) * 100.0).round(2)
+        df["ret_120"] = (df["close"].pct_change(120) * 100.0).round(2)
+        return df
+
+    @classmethod
+    def compute_advanced_quant_metrics(cls, df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Compute deterministic quantitative factors from a daily OHLCV DataFrame:
+        - atr14, atr_pct: 14-day Average True Range & % of close
+        - ret_20, ret_60, ret_120: N-day cumulative returns (%)
+        - trend_r2_60, ma20_slope_10: 60-day log-price linear regression R^2 & MA20 slope (%)
+        - vcp_ratio, vol_contraction: Volatility & volume contraction ratios (10d/40d amp, 5d/20d vol)
+        - vol_60_ann, max_dd_20: 60-day annualized volatility (%) & 20-day max drawdown (%)
+        - dist_to_high_1y_pct: Distance below 1-year high (%)
+        """
+        if df is None or df.empty or len(df) < 10:
+            return {}
+
+        closes = df["close"].astype(float).values
+        highs = df["high"].astype(float).values
+        lows = df["low"].astype(float).values
+        vols = df["volume"].astype(float).values
+        n = len(closes)
+        last_c = float(closes[-1]) if closes[-1] > 0 else 1.0
+
+        # ATR14
+        if "atr14" in df.columns and pd.notna(df["atr14"].iloc[-1]):
+            atr14 = round(float(df["atr14"].iloc[-1]), 3)
+        else:
+            prev_c = np.roll(closes, 1)
+            prev_c[0] = closes[0]
+            tr_arr = np.maximum.reduce([
+                np.abs(highs - lows),
+                np.abs(highs - prev_c),
+                np.abs(lows - prev_c),
+            ])
+            atr14 = round(float(np.mean(tr_arr[-14:])), 3)
+        atr_pct = round((atr14 / last_c) * 100.0, 2) if last_c > 0 else 0.0
+
+        # N-day returns
+        def _ret(lookback: int) -> Optional[float]:
+            if n > lookback and closes[-1 - lookback] > 0:
+                return round(((last_c - float(closes[-1 - lookback])) / float(closes[-1 - lookback])) * 100.0, 2)
+            return None
+
+        ret_20 = _ret(20)
+        ret_60 = _ret(60)
+        ret_120 = _ret(120)
+
+        # 60-day log-price linear regression R^2 & direction
+        trend_r2_60 = 0.0
+        trend_slope_60_ann = 0.0
+        w_len = min(60, n)
+        if w_len >= 20:
+            y_win = np.log(np.maximum(closes[-w_len:], 1e-6))
+            x_win = np.arange(w_len, dtype=float)
+            x_mean = x_win.mean()
+            y_mean = y_win.mean()
+            denom = float(np.sum((x_win - x_mean) ** 2))
+            if denom > 1e-12:
+                slope = float(np.sum((x_win - x_mean) * (y_win - y_mean)) / denom)
+                y_pred = y_mean + slope * (x_win - x_mean)
+                ss_tot = float(np.sum((y_win - y_mean) ** 2))
+                ss_res = float(np.sum((y_win - y_pred) ** 2))
+                r2_raw = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else 0.0
+                trend_r2_60 = round(r2_raw if slope > 0 else -r2_raw, 3)
+                trend_slope_60_ann = round((np.exp(slope * 244) - 1.0) * 100.0, 2)
+
+        # MA20 10-day slope (%)
+        ma20_slope_10 = 0.0
+        if "ma20" in df.columns and n >= 30:
+            m_now = df["ma20"].iloc[-1]
+            m_prev = df["ma20"].iloc[-11]
+            if pd.notna(m_now) and pd.notna(m_prev) and float(m_prev) > 0:
+                ma20_slope_10 = round(((float(m_now) - float(m_prev)) / float(m_prev)) * 100.0, 2)
+
+        # VCP Contraction Ratio: prior 10-day avg amplitude / prior 40-day avg amplitude (excluding today's breakout bar)
+        amp_arr = (highs - lows) / np.maximum(closes, 1e-6)
+        vcp_ratio = 1.0
+        if n >= 42:
+            amp_short = float(np.mean(amp_arr[-11:-1]))
+            amp_long = float(np.mean(amp_arr[-41:-1]))
+            if amp_long > 1e-6:
+                vcp_ratio = round(amp_short / amp_long, 3)
+        elif n >= 20:
+            amp_short = float(np.mean(amp_arr[-6:-1]))
+            amp_long = float(np.mean(amp_arr[-20:-1]))
+            if amp_long > 1e-6:
+                vcp_ratio = round(amp_short / amp_long, 3)
+
+        # Volume contraction before breakout (prior 5d avg vol / prior 20d avg vol)
+        vol_contraction = 1.0
+        if n >= 22:
+            v_short = float(np.mean(vols[-6:-1]))
+            v_long = float(np.mean(vols[-21:-1]))
+            if v_long > 1e-6:
+                vol_contraction = round(v_short / v_long, 3)
+
+        # 60-day annualized volatility (%)
+        vol_60_ann = 0.0
+        if n >= 20:
+            w_ret = np.diff(closes[-min(61, n):]) / np.maximum(closes[-min(61, n):-1], 1e-6)
+            if len(w_ret) >= 10:
+                vol_60_ann = round(float(np.std(w_ret, ddof=1) * np.sqrt(244) * 100.0), 2)
+
+        # 20-day max drawdown (%)
+        max_dd_20 = 0.0
+        w20 = closes[-min(20, n):]
+        if len(w20) >= 5:
+            running_max = np.maximum.accumulate(w20)
+            dd_arr = (w20 - running_max) / np.maximum(running_max, 1e-6)
+            max_dd_20 = round(abs(float(np.min(dd_arr))) * 100.0, 2)
+
+        # Distance below 1-year high (%)
+        high_1y = float(np.max(highs[-min(250, n):]))
+        dist_to_high_1y_pct = round(max(0.0, (high_1y - last_c) / high_1y * 100.0), 2) if high_1y > 0 else 0.0
+
+        return {
+            "atr14": atr14,
+            "atr_pct": atr_pct,
+            "ret_20": ret_20,
+            "ret_60": ret_60,
+            "ret_120": ret_120,
+            "trend_r2_60": trend_r2_60,
+            "trend_slope_60_ann": trend_slope_60_ann,
+            "ma20_slope_10": ma20_slope_10,
+            "vcp_ratio": vcp_ratio,
+            "vol_contraction": vol_contraction,
+            "vol_60_ann": vol_60_ann,
+            "max_dd_20": max_dd_20,
+            "dist_to_high_1y_pct": dist_to_high_1y_pct,
+        }
 
         return df
 
@@ -1324,6 +1479,7 @@ class MarketDataService:
         db: Optional[Session] = None,
         period: str = "day",
         preloaded_quote: Optional[Dict[str, Any]] = None,
+        allow_mock: bool = False,
     ) -> pd.DataFrame:
         """
         Fetch stock/ETF K-line with multi-timeframe support ('day', 'week', 'month').
@@ -1381,7 +1537,8 @@ class MarketDataService:
                             f"(DB latest={latest_record_date}:{db_last_close}, quote={q_price}, prev_close={q_prev_close}). Refreshing K-lines."
                         )
 
-                    if latest_record_date >= min_required_date and has_real_turnover and not price_divergent:
+                    has_enough_history = (days <= 380) or (len(db_records) >= min(days - 40, 720))
+                    if latest_record_date >= min_required_date and has_real_turnover and not price_divergent and has_enough_history:
                         records = []
                         for r in db_records:
                             records.append({
@@ -1447,13 +1604,20 @@ class MarketDataService:
         else:
             try:
                 with SessionLocal() as session:
-                    return cls.get_stock_kline(symbol, days=days, db=session, period=period)
+                    return cls.get_stock_kline(
+                        symbol,
+                        days=days,
+                        db=session,
+                        period=period,
+                        preloaded_quote=preloaded_quote,
+                        allow_mock=allow_mock,
+                    )
             except Exception:
                 pass
 
         # 2. Fetch remote and sync to DB if local DB is empty or stale
         if df_daily.empty:
-            df_remote = cls._fetch_remote_kline(symbol, days=max(days, 365))
+            df_remote = cls._fetch_remote_kline(symbol, days=max(days, 365), allow_mock=allow_mock)
             is_mock_remote = getattr(df_remote, "attrs", {}).get("is_mock", False)
 
             # CRITICAL: If remote fetch failed or returned synthetic mock data, BUT local DB has real records,
@@ -1514,11 +1678,16 @@ class MarketDataService:
         """
         symbol = cls.format_symbol(symbol)
         quote = preloaded_quote if preloaded_quote is not None else cls.get_realtime_quote(symbol)
-        # Fetch 365 days to ensure annual MA250 and 1-year high/low percentiles are exact
-        df = cls.get_stock_kline(symbol, days=365, db=db, preloaded_quote=quote)
+        # Fetch 365 days to ensure annual MA250 and 1-year high/low percentiles are exact (strictly real data)
+        df = cls.get_stock_kline(symbol, days=365, db=db, preloaded_quote=quote, allow_mock=False)
         
-        if df.empty:
-            return {"symbol": symbol, "name": name or cls.get_stock_name(symbol), "error": "No market data available"}
+        if df.empty or getattr(df, "attrs", {}).get("is_mock", False):
+            return {
+                "symbol": symbol,
+                "name": name or cls.get_stock_name(symbol),
+                "error": "No authentic market data available",
+                "data_unavailable": True,
+            }
 
         latest = df.iloc[-1]
         prev = df.iloc[-2] if len(df) > 1 else latest
@@ -1924,6 +2093,7 @@ class MarketDataService:
             "pe_dynamic": pe_dyn_val,
             "pb": pb_val,
             "roe_pct": roe_val,
+            "dividend_yield_ttm": quote.get("dividend_yield_ttm"),
             "turnover_rate_pct": eff_turnover,
             "market_cap_yi": round(mcap_yi, 2) if mcap_yi > 0 else None,
             "float_market_cap_yi": round(float_mcap_yi, 2) if float_mcap_yi > 0 else None,
@@ -1933,6 +2103,7 @@ class MarketDataService:
             "industry": fund_info.get("industry"),
             "valuation_status": val_tag,
         }
+        quant_metrics = cls.compute_advanced_quant_metrics(df)
 
         return {
             "symbol": symbol,
@@ -1941,6 +2112,9 @@ class MarketDataService:
             "is_etf": is_etf,
             "strategy_suitability": strategy_suitabilities,
             "valuation_and_fundamentals": valuation_and_fundamentals,
+            "quant_metrics": quant_metrics,
+            "atr14": quant_metrics.get("atr14", 0.0),
+            "atr_pct": quant_metrics.get("atr_pct", 0.0),
             # Multi-timeframe context
             "weekly_context": weekly_context,
             "monthly_context": monthly_context,
@@ -1967,6 +2141,16 @@ class MarketDataService:
             "ma120": ma120,
             "ma250": ma250,
             "ma_trend": ma_trend,
+            # Prior settled bar references for strict cross-over/cross-below detection
+            "prev_close": round(float(prev.get("close") or real_price), 3),
+            "prev_ma5": round(float(prev.get("ma5") or ma5), 3) if prev.get("ma5") else None,
+            "prev_ma10": round(float(prev.get("ma10") or ma10), 3) if prev.get("ma10") else None,
+            "prev_ma20": round(float(prev.get("ma20") or ma20), 3) if prev.get("ma20") else None,
+            "prev_ma60": round(float(prev.get("ma60") or ma60), 3) if prev.get("ma60") else None,
+            "prev_ma120": round(float(prev.get("ma120") or ma120), 3) if (prev.get("ma120") and ma120) else None,
+            "prev_ma250": round(float(prev.get("ma250") or ma250), 3) if (prev.get("ma250") and ma250) else None,
+            "prev_macd_dif": round(float(prev.get("macd_dif")), 3) if prev.get("macd_dif") is not None else None,
+            "prev_macd_dea": round(float(prev.get("macd_dea")), 3) if prev.get("macd_dea") is not None else None,
             # Oscillators
             "macd_dif": macd_dif,
             "macd_dea": macd_dea,

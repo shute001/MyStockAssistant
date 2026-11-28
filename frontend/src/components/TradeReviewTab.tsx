@@ -22,6 +22,8 @@ import { TradeRecordItem, AgentMemoryItem, MasterPlaybookItem, StrategyCategory 
 
 import { AIConditionCard } from './AIConditionCard';
 
+import { ActionProposalCards, extractActionProposals } from './ActionProposalCards';
+
 import { BacktestModal } from './BacktestModal';
 
 
@@ -37,6 +39,48 @@ const CATEGORY_MAP: Record<StrategyCategory, { label: string; badgeClass: string
 
   GENERAL: { label: '通用风控', badgeClass: 'bg-purple-950/80 text-purple-300 border-purple-800/40', icon: '⚖️' }
 
+};
+
+interface ContextHubSummary {
+  status: string;
+  updated_at: string;
+  tools_count: number;
+  memory_count: number;
+  accounts_brief: Array<{
+    account_mode: string;
+    label: string;
+    open_count: number;
+    max_positions: number;
+    realized_pnl?: number;
+  }>;
+  today_mirror_count: number;
+  cross_sleeve_warning_count: number;
+  cross_sleeve_warnings: string[];
+  recent_screener_count: number;
+  fused_strategies: string[];
+  latest_report_title?: string | null;
+}
+
+const CHIEF_COORDINATOR_QUICK_PROMPTS = [
+  '📋 结合宏观+实盘+四账模拟盘，出今日14:45前操作清单',
+  '🛡️ 体检我实盘与四账模拟盘有没有跨账本风控冲突',
+  '🎯 扫描当下最适合定投的低位ETF并给出一键定投方案',
+  '🔬 对比我的实盘交割与四账模拟盘表现，诊断最大执行偏差',
+];
+
+const getHubAccountPillStyle = (mode: string) => {
+  switch (String(mode || '').toUpperCase()) {
+    case 'SHORT_TERM':
+      return { shortLabel: '⚡短线', cls: 'bg-rose-950/80 text-rose-300 border-rose-700/50' };
+    case 'MID_TERM':
+      return { shortLabel: '📈中线', cls: 'bg-blue-950/80 text-blue-300 border-blue-700/50' };
+    case 'LONG_TERM':
+      return { shortLabel: '🏛️长线', cls: 'bg-emerald-950/80 text-emerald-300 border-emerald-700/50' };
+    case 'ETF_DCA':
+      return { shortLabel: '🛡️ETF定投', cls: 'bg-cyan-950/80 text-cyan-300 border-cyan-700/50' };
+    default:
+      return { shortLabel: mode, cls: 'bg-slate-900 text-slate-300 border-slate-700/60' };
+  }
 };
 
 
@@ -144,7 +188,25 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
   const [isChatStreaming, setIsChatStreaming] = useState(false);
 
+  const [contextHub, setContextHub] = useState<ContextHubSummary | null>(null);
+
+  const [isLoadingContextHub, setIsLoadingContextHub] = useState(false);
+
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
+
+  const fetchContextHub = async () => {
+    setIsLoadingContextHub(true);
+    try {
+      const res = await axios.get('/api/v1/ai/context-hub');
+      if (res.data) {
+        setContextHub(res.data);
+      }
+    } catch (err) {
+      console.error('Failed to fetch context hub:', err);
+    } finally {
+      setIsLoadingContextHub(false);
+    }
+  };
 
 
   // Edit Trade Record states
@@ -501,7 +563,7 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
         strategy_note: r.clean_thesis || r.core_thesis || (r.strategy_name ? `策略：${r.strategy_name}` : '智能选股推荐'),
         require_ai_recheck: true,
         notify_wechat: true,
-        stop_loss_price: r.stop_loss_price || undefined
+        stop_loss_price: (r.is_dca_candidate || r.status === 'DCA_WATCH') ? undefined : (r.stop_loss_price || undefined)
       });
       setQuickAlertSuccessId(r.id);
       setQuickAlertMessage(res.data?.message || `已为 ${r.name} 开启【AI复核买入提醒】！`);
@@ -882,7 +944,22 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
     fetchScreenerStats();
 
+    fetchContextHub();
+
   }, []);
+
+
+  // Refresh shared blackboard snapshot whenever Chat Modal opens
+
+  useEffect(() => {
+
+    if (isChatModalOpen) {
+
+      fetchContextHub();
+
+    }
+
+  }, [isChatModalOpen]);
 
 
   // Reset to page 1 when filter/pageSize changes
@@ -981,6 +1058,8 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
       }
 
       fetchAgentMemories(); // Refresh memories if evolved
+
+      fetchContextHub(); // Refresh blackboard sync strip after tool calls
 
     } catch (err) {
 
@@ -3263,6 +3342,14 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
             <div className="max-w-none text-sm text-slate-200 leading-relaxed">
 
+            {(() => {
+
+              const { cleanContent: cleanAgentReport, paperProposals: reportPaperProposals, mirrorProposals: reportMirrorProposals } = extractActionProposals(agentReportMd);
+
+              return (
+
+                <>
+
             <ReactMarkdown
 
               remarkPlugins={[remarkGfm]}
@@ -3359,15 +3446,65 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
                   </blockquote>
 
-                )
+                ),
+
+                code: ({ node, inline, className, children, ...props }: any) => {
+
+                  const match = /language-(\w+)/.exec(className || '');
+
+                  const lang = match ? match[1] : '';
+
+                  if (!inline && lang === 'condition_proposal') {
+
+                    return (
+
+                      <AIConditionCard
+
+                        jsonString={String(children).replace(/\n$/, '')}
+
+                        onApplied={onRefreshAll}
+
+                      />
+
+                    );
+
+                  }
+
+                  return <code className={className} {...props}>{children}</code>;
+
+                }
 
               }}
 
             >
 
-              {agentReportMd}
+              {cleanAgentReport}
 
             </ReactMarkdown>
+
+            <ActionProposalCards
+
+              paperProposals={reportPaperProposals}
+
+              mirrorProposals={reportMirrorProposals}
+
+              onApplied={() => {
+
+                fetchContextHub();
+
+                fetchTradeData();
+
+                onRefreshAll();
+
+              }}
+
+            />
+
+                </>
+
+              );
+
+            })()}
 
           </div>
 
@@ -4730,6 +4867,93 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
             </div>
 
 
+            {/* Chief Coordinator Shared Blackboard Sync Strip */}
+
+            <div className="px-5 py-2 bg-gradient-to-r from-indigo-950/80 via-slate-950/90 to-purple-950/75 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px] flex-shrink-0">
+
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+
+                <span className="font-bold text-indigo-200 flex items-center gap-1.5 whitespace-nowrap">
+
+                  <Brain className="w-3.5 h-3.5 text-purple-400 flex-shrink-0" />
+
+                  <span>🧠 全系统共享黑板已同步 · 首席投研总管 ({contextHub?.tools_count ?? 11}项工具)</span>
+
+                </span>
+
+                <span className="text-slate-600 hidden md:inline">|</span>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+
+                  {(contextHub?.accounts_brief && contextHub.accounts_brief.length > 0
+                    ? contextHub.accounts_brief
+                    : [
+                        { account_mode: 'SHORT_TERM', label: '⚡短线', open_count: 0, max_positions: 3 },
+                        { account_mode: 'MID_TERM', label: '📈中线', open_count: 0, max_positions: 4 },
+                        { account_mode: 'LONG_TERM', label: '🏛️长线', open_count: 0, max_positions: 5 },
+                        { account_mode: 'ETF_DCA', label: '🛡️ETF定投', open_count: 0, max_positions: 8 },
+                      ]
+                  ).map((acc) => {
+                    const pill = getHubAccountPillStyle(acc.account_mode);
+                    const pnlTitle =
+                      acc.realized_pnl !== undefined
+                        ? `${acc.label || pill.shortLabel} · 已实现盈亏: ¥${Number(acc.realized_pnl).toFixed(2)}`
+                        : acc.label || pill.shortLabel;
+                    return (
+                      <span
+                        key={acc.account_mode}
+                        title={pnlTitle}
+                        className={`px-2 py-0.5 rounded-full border font-mono font-semibold ${pill.cls}`}
+                      >
+                        {pill.shortLabel} {acc.open_count}/{acc.max_positions}
+                      </span>
+                    );
+                  })}
+
+                  <span
+                    className="px-2 py-0.5 rounded-full border bg-indigo-950/80 text-indigo-300 border-indigo-700/50 font-medium"
+                    title="今日四账模拟盘触发的可镜像买卖信号数量"
+                  >
+                    今日镜像信号 {contextHub?.today_mirror_count ?? 0}
+                  </span>
+
+                  <span
+                    className={`px-2 py-0.5 rounded-full border font-semibold ${
+                      (contextHub?.cross_sleeve_warning_count ?? 0) > 0
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm shadow-amber-500/10'
+                        : 'bg-slate-900/90 text-slate-400 border-slate-700/60'
+                    }`}
+                    title={
+                      contextHub?.cross_sleeve_warnings && contextHub.cross_sleeve_warnings.length > 0
+                        ? contextHub.cross_sleeve_warnings.join('\n')
+                        : '当前无跨账本重复持仓或集中度预警'
+                    }
+                  >
+                    跨账预警 {contextHub?.cross_sleeve_warning_count ?? 0}
+                  </span>
+
+                  <span className="px-2 py-0.5 rounded-full border bg-purple-950/80 text-purple-300 border-purple-700/50 font-medium">
+                    核心记忆 {contextHub?.memory_count ?? memories.length} 条
+                  </span>
+
+                </div>
+
+              </div>
+
+              <button
+                type="button"
+                onClick={fetchContextHub}
+                disabled={isLoadingContextHub}
+                className="p-1.5 text-slate-400 hover:text-indigo-200 hover:bg-slate-800/80 rounded-lg border border-slate-800/90 transition-colors flex items-center gap-1 flex-shrink-0"
+                title={contextHub?.updated_at ? `手动刷新黑板 (上次同步: ${contextHub.updated_at})` : '手动刷新全系统共享黑板'}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingContextHub ? 'animate-spin text-indigo-400' : ''}`} />
+                <span className="hidden sm:inline text-[10px]">{isLoadingContextHub ? '同步中' : '刷新黑板'}</span>
+              </button>
+
+            </div>
+
+
             {/* Quick Prompt Chips */}
 
             <div className="px-5 py-2.5 bg-slate-950/40 border-b border-slate-800/80 flex items-center gap-2.5 overflow-x-auto text-xs flex-shrink-0">
@@ -4894,83 +5118,113 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
                     ) : (
 
-                      <div className="space-y-3">
+                      (() => {
 
-                        <div className="prose prose-invert prose-sm max-w-none">
+                        const rawAssistantText = (msg.content || '...').replace('[WECHAT_PUSH_REQUESTED]', '').trim();
 
-                          <ReactMarkdown 
+                        const { cleanContent, paperProposals, mirrorProposals } = extractActionProposals(rawAssistantText);
 
-                            remarkPlugins={[remarkGfm]}
+                        return (
 
-                            components={{
+                          <div className="space-y-3">
 
-                              code({ node, inline, className, children, ...props }: any) {
+                            <div className="prose prose-invert prose-sm max-w-none">
 
-                                const match = /language-(\w+)/.exec(className || '');
+                              <ReactMarkdown 
 
-                                const lang = match ? match[1] : '';
+                                remarkPlugins={[remarkGfm]}
 
-                                if (!inline && lang === 'condition_proposal') {
+                                components={{
 
-                                  return (
+                                  code({ node, inline, className, children, ...props }: any) {
 
-                                    <AIConditionCard 
+                                    const match = /language-(\w+)/.exec(className || '');
 
-                                      jsonString={String(children).replace(/\n$/, '')} 
+                                    const lang = match ? match[1] : '';
 
-                                      onApplied={onRefreshAll} 
+                                    if (!inline && lang === 'condition_proposal') {
 
-                                    />
+                                      return (
 
-                                  );
+                                        <AIConditionCard 
 
-                                }
+                                          jsonString={String(children).replace(/\n$/, '')} 
 
-                                return <code className={className} {...props}>{children}</code>;
+                                          onApplied={onRefreshAll} 
 
-                              }
+                                        />
 
-                            }}
+                                      );
 
-                          >
+                                    }
 
-                            {(msg.content || '...').replace('[WECHAT_PUSH_REQUESTED]', '').trim()}
+                                    return <code className={className} {...props}>{children}</code>;
 
-                          </ReactMarkdown>
+                                  }
 
-                        </div>
+                                }}
 
-                        {msg.content && msg.content.length > 10 && (
+                              >
 
-                          <div className="pt-2.5 border-t border-slate-800/80 flex items-center justify-end">
+                                {cleanContent || (paperProposals.length > 0 || mirrorProposals.length > 0 ? '' : '...')}
 
-                            <button
+                              </ReactMarkdown>
 
-                              type="button"
+                            </div>
 
-                              onClick={() => {
+                            <ActionProposalCards
 
-                                const cleanContent = msg.content.replace('[WECHAT_PUSH_REQUESTED]', '').trim();
+                              paperProposals={paperProposals}
 
-                                handlePushToWeChat(cleanContent);
+                              mirrorProposals={mirrorProposals}
+
+                              onApplied={() => {
+
+                                fetchContextHub();
+
+                                fetchTradeData();
+
+                                onRefreshAll();
 
                               }}
 
-                              className="px-3 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/50 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm"
+                            />
 
-                            >
+                            {msg.content && msg.content.length > 10 && (
 
-                              <Send className="w-3.5 h-3.5 text-emerald-400" />
+                              <div className="pt-2.5 border-t border-slate-800/80 flex items-center justify-end">
 
-                              <span>📱 推送此总结到微信</span>
+                                <button
 
-                            </button>
+                                  type="button"
+
+                                  onClick={() => {
+
+                                    const pushText = msg.content.replace('[WECHAT_PUSH_REQUESTED]', '').trim();
+
+                                    handlePushToWeChat(pushText);
+
+                                  }}
+
+                                  className="px-3 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/50 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm"
+
+                                >
+
+                                  <Send className="w-3.5 h-3.5 text-emerald-400" />
+
+                                  <span>📱 推送此总结到微信</span>
+
+                                </button>
+
+                              </div>
+
+                            )}
 
                           </div>
 
-                        )}
+                        );
 
-                      </div>
+                      })()
 
                     )}
 
@@ -4988,7 +5242,43 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
             {/* Input Bar */}
 
-            <div className="p-4 border-t border-slate-800 bg-slate-900/90 flex-shrink-0">
+            <div className="p-4 border-t border-slate-800 bg-slate-900/90 flex-shrink-0 space-y-2.5">
+
+              {/* Chief Coordinator Cross-Module Quick Command Chips */}
+
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-[11px]">
+
+                <span className="text-indigo-300/90 font-semibold flex-shrink-0 flex items-center gap-1">
+
+                  <Sparkles className="w-3 h-3 text-purple-400" />
+
+                  <span>首席总管跨域快捷指令:</span>
+
+                </span>
+
+                {CHIEF_COORDINATOR_QUICK_PROMPTS.map((promptText) => (
+
+                  <button
+
+                    key={promptText}
+
+                    type="button"
+
+                    onClick={() => handleSendChatMessage(promptText)}
+
+                    disabled={isChatStreaming}
+
+                    className="px-2.5 py-1 bg-indigo-950/75 hover:bg-indigo-900/90 disabled:opacity-50 text-indigo-200 border border-indigo-600/40 hover:border-indigo-400/70 rounded-full flex-shrink-0 transition-all font-medium whitespace-nowrap"
+
+                  >
+
+                    {promptText}
+
+                  </button>
+
+                ))}
+
+              </div>
 
               <form
 
@@ -7150,7 +7440,15 @@ export const TradeReviewTab: React.FC<TradeReviewTabProps> = ({ onSelectStock, o
 
                                 <td className="px-3 py-2.5 font-sans">
 
-                                  {r.status === 'HIT_TARGET' ? (
+                                  {r.is_dca_candidate || r.status === 'DCA_WATCH' ? (
+
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-950/90 text-emerald-300 border border-indigo-500/50">
+
+                                      🛡️ ETF定投候选(零止损)
+
+                                    </span>
+
+                                  ) : r.status === 'HIT_TARGET' ? (
 
                                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-950 text-teal-300 border border-teal-800">
 

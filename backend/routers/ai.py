@@ -42,6 +42,30 @@ class PushReviewRequest(BaseModel):
 
     content_md: Optional[str] = None
 
+
+def _safe_blackboard_context(db: Session, consumer: str = "COORDINATOR", focus_symbol: Optional[str] = None) -> str:
+    """Safely fetch Shared Context Blackboard markdown snippet, defaulting to empty string on error."""
+    try:
+        from services.context_hub import SystemContextHub
+        return SystemContextHub.format_blackboard_for_prompt(db, consumer=consumer, focus_symbol=focus_symbol)
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"SystemContextHub blackboard fallback ({consumer}): {e}")
+        return ""
+
+
+@router.get("/context-hub")
+def get_ai_context_hub(db: Session = Depends(get_db)):
+    """Return read-only cross-module Shared Context Blackboard summary."""
+    from services.context_hub import SystemContextHub
+    return SystemContextHub.get_blackboard_api_summary(db)
+
+
+@router.post("/late-session-briefing")
+async def trigger_late_session_briefing(push_wechat: bool = Query(False)):
+    """Manually trigger the 14:40 Late-Session Golden 20-Minute Action Briefing & execution table."""
+    from services.scheduler import run_late_session_action_briefing
+    return await run_late_session_action_briefing(push_wechat=push_wechat, force=True)
+
 @router.post("/analyze/portfolio/stream")
 
 async def analyze_portfolio_stream(req: Optional[PortfolioAnalyzeRequest] = None, db: Session = Depends(get_db)):
@@ -80,7 +104,9 @@ async def analyze_portfolio_stream(req: Optional[PortfolioAnalyzeRequest] = None
 
         scope_label = f"单股【{name} ({symbol})】"
 
-        prompt = MultiLLMEngine.build_single_stock_prompt(symbol, name, indicators, macro_context=macro_context)
+        blackboard_context = _safe_blackboard_context(db, consumer="SINGLE_STOCK", focus_symbol=symbol)
+
+        prompt = MultiLLMEngine.build_single_stock_prompt(symbol, name, indicators, macro_context=macro_context, blackboard_context=blackboard_context)
 
         item_count_label = f"单股 {symbol}"
 
@@ -350,7 +376,9 @@ async def analyze_portfolio_stream(req: Optional[PortfolioAnalyzeRequest] = None
 
             watchlist_payload.append(indicators)
 
-        prompt = MultiLLMEngine.build_portfolio_prompt(portfolio_payload, watchlist_payload, scope_label=scope_label, macro_context=macro_context)
+        blackboard_context = _safe_blackboard_context(db, consumer="PORTFOLIO")
+
+        prompt = MultiLLMEngine.build_portfolio_prompt(portfolio_payload, watchlist_payload, scope_label=scope_label, macro_context=macro_context, blackboard_context=blackboard_context)
 
         if scope == "POSITIONS_ONLY":
 
@@ -466,7 +494,9 @@ async def analyze_single_stock_stream(req: SingleStockAnalyzeRequest, db: Sessio
 
     macro_context = MarketDataService.get_market_macro_context()
 
-    prompt = MultiLLMEngine.build_single_stock_prompt(symbol, name, indicators, macro_context=macro_context)
+    blackboard_context = _safe_blackboard_context(db, consumer="SINGLE_STOCK", focus_symbol=symbol)
+
+    prompt = MultiLLMEngine.build_single_stock_prompt(symbol, name, indicators, macro_context=macro_context, blackboard_context=blackboard_context)
 
     return StreamingResponse(MultiLLMEngine.generate_analysis_stream(db, prompt), media_type="text/event-stream")
 
@@ -872,6 +902,8 @@ async def review_trades_agent_stream(db: Session = Depends(get_db)):
 
     account_fund_info = get_account_fund_summary(db)
 
+    blackboard_context = _safe_blackboard_context(db, consumer="TRADE_REVIEW")
+
     prompt = MultiLLMEngine.build_trade_review_prompt(
 
         db, 
@@ -886,7 +918,9 @@ async def review_trades_agent_stream(db: Session = Depends(get_db)):
 
         summary_info=summary_info,
 
-        account_fund_info=account_fund_info
+        account_fund_info=account_fund_info,
+
+        blackboard_context=blackboard_context
 
     )
 

@@ -367,6 +367,19 @@ def create_trade_record(payload: TradeCreatePayload, db: Session = Depends(get_d
                     strategy_tag="建仓买入"
                 )
                 db.add(pos)
+
+            # Phase 3 Auto-Defense: auto-create ATR hard stop-loss + MA20 late-session guard on BUY
+            try:
+                from services.condition_engine import ConditionEngine
+                eff_buy_p = float(pos.cost_price or payload.price)
+                ConditionEngine.auto_create_defensive_conditions_on_buy(
+                    db=db,
+                    symbol=symbol,
+                    name=stock_name,
+                    buy_price=eff_buy_p,
+                )
+            except Exception as auto_cond_err:
+                logger.warning(f"Auto defensive condition creation skipped for {symbol}: {auto_cond_err}")
         elif payload.trade_type.upper() == "SELL":
             if pos:
                 new_vol = max(0, int(pos.current_volume or 0) - payload.volume)

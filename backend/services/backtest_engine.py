@@ -40,8 +40,104 @@ class BacktestEngine:
     DEFAULT_SLIPPAGE_RATE = 0.0010     # 0.10% 滑点冲击成本
 
     PRESET_STRATEGIES = {
+        "SEPA_PIVOT_BREAKOUT": {
+            "name": "RPS相对强度+VCP波动收敛突破战法 (统一核心)",
+            "tier": "⚡ 中短趋势突破",
+            "description": "RPS/60日强势领涨 + 前期VCP波动收敛后放量突破20日箱体上沿，次日开盘买入；ATR动态硬止损，浮盈后破MA10或破MA20离场。",
+            "default_params": {
+                "breakout_period": 20,
+                "min_vol_ratio": 1.35,
+                "max_vcp_ratio": 0.92,
+                "atr_stop_mult": 2.0,
+                "hard_stop_loss_pct": 0.06,
+                "target_profit_pct": 0.16,
+                "exit_ma": 10,
+            }
+        },
+        "MULTI_TF_TREND_PULLBACK": {
+            "name": "多周期顺势回踩波段战法 (统一核心)",
+            "tier": "📈 中线波段",
+            "description": "周线站稳MA20生命线 + 60日趋势R²稳健向上 + 回踩MA10/MA20缩量企稳或KDJ21金叉，次日开盘建仓；破MA20或高点回撤5%止盈离场。",
+            "default_params": {
+                "min_trend_r2": 0.45,
+                "max_ma20_bias": 0.035,
+                "atr_stop_mult": 2.0,
+                "hard_stop_loss_pct": 0.07,
+                "target_profit_pct": 0.22,
+                "exit_ma": 20,
+            }
+        },
+        "ETF_WEEKLY_INFLECTION_DCA": {
+            "name": "长线ETF·低位周线拐头+金字塔定投分批止盈 (定投专享)",
+            "tier": "🛡️ 长线ETF定投",
+            "is_dca": True,
+            "description": "【专享定投引擎·全程不止损】结合3年历史百分位过滤高位假反转：仅在历史分位≤55%且周MA20走平拐头向上时启动建仓，越低定投倍数越高(≤15%买2x, ≤30%买1.5x, ≤50%买1x)；进入上升通道后三档分批止盈(+18%卖30%、+32%再卖50%、破10周线清尾仓)。",
+            "default_params": {
+                "base_tranches": 8,
+                "dca_interval_days": 10,
+                "max_entry_pct": 55.0,
+                "tp1_pct": 0.18,
+                "tp2_pct": 0.32,
+                "tail_drawdown_pct": 0.12,
+                "max_positions": 3,
+            }
+        },
+        "ETF_VALUE_PYRAMID_DCA": {
+            "name": "长线ETF·历史百分位金字塔定投+分批止盈 (定投专享)",
+            "tier": "🛡️ 长线ETF定投",
+            "is_dca": True,
+            "description": "【专享定投引擎·全程不止损】不猜拐点，纯靠微笑曲线：双周检查3年历史分位，≤15%买2倍、15~30%买1.5倍、30~50%买1倍，>50%停止加仓；高位上升通道三档分批止盈(+20%卖30%、+35%再卖50%、破10周线清尾仓)。",
+            "default_params": {
+                "base_tranches": 8,
+                "dca_interval_days": 10,
+                "max_entry_pct": 50.0,
+                "tp1_pct": 0.20,
+                "tp2_pct": 0.35,
+                "tail_drawdown_pct": 0.12,
+                "max_positions": 3,
+            }
+        },
+        "ETF_MA250_VALUE_DCA": {
+            "name": "长线ETF·年线下方定投吸筹+上升通道止盈 (定投专享)",
+            "tier": "🛡️ 长线ETF定投",
+            "is_dca": True,
+            "description": "【专享定投引擎·全程不止损】股价位于年线(MA250)下方且历史分位≤45%时双周越跌越买(低于年线10%/20%分别加码1.5x/2x)；站上年线走入上升通道后三档分批止盈。",
+            "default_params": {
+                "base_tranches": 8,
+                "dca_interval_days": 10,
+                "max_entry_pct": 45.0,
+                "tp1_pct": 0.18,
+                "tp2_pct": 0.32,
+                "tail_drawdown_pct": 0.12,
+                "max_positions": 3,
+            }
+        },
+        "ETF_MOMENTUM_GRID": {
+            "name": "核心ETF动量轮动与ATR网格战法 (统一核心)",
+            "tier": "🛡️ 长线/ETF配置",
+            "description": "站稳MA20按20/60日动量扣回撤轮动领涨ETF，或1年分位≤30%低估企稳吸筹；跌破MA20轮出或ATR止损。",
+            "default_params": {
+                "min_ret20": 0.5,
+                "atr_grid_mult": 1.5,
+                "hard_stop_loss_pct": 0.07,
+                "target_profit_pct": 0.18,
+                "exit_ma": 20,
+            }
+        },
+        "HIGH_DIVIDEND_DEFENSE": {
+            "name": "红利低波PB-ROE高股息防御战法 (统一核心)",
+            "tier": "🛡️ 长线价值防御",
+            "description": "60日年化低波动 + 站稳MA60稳健趋势低吸；ATR宽幅防守，跌破MA60超3%破位止损。",
+            "default_params": {
+                "max_vol_60_ann": 30.0,
+                "atr_stop_mult": 2.2,
+                "hard_stop_loss_pct": 0.08,
+                "target_profit_pct": 0.20,
+                "exit_ma": 60,
+            }
+        },
         "WEEKLY_MA5_KDJ21": {
-            "name": "周线MA5+KDJ(21)低位金叉波段战法",
+            "name": "周线MA5+KDJ(21)低位金叉波段战法 (经典)",
             "tier": "📈 中线波段",
             "description": "KDJ(21,3,3)在50以下低位金叉，且连续2周站稳5周均线，次日开盘建仓；跌破5周均线(敏捷止盈)或10周生命线次日开盘离场。",
             "default_params": {
@@ -52,20 +148,8 @@ class BacktestEngine:
                 "hard_stop_loss_pct": 0.07,
             }
         },
-        "SEPA_PIVOT_BREAKOUT": {
-            "name": "米勒维尼 SEPA / 欧奈尔 VCP 枢轴临界突破战法",
-            "tier": "⚡ 短线交易",
-            "description": "前期窄幅收敛后首日放量突破20日箱体高点(量比>1.4x，涨幅+1.8%~+5.2%)，次日开盘顺势买入；硬止损3.8%，目标+12%或破MA10离场。",
-            "default_params": {
-                "breakout_period": 20,
-                "min_vol_ratio": 1.4,
-                "stop_loss_pct": 0.038,
-                "target_profit_pct": 0.12,
-                "exit_ma": 10
-            }
-        },
         "TREND_SURFING_MOMENTUM": {
-            "name": "均线推土机顺势慢牛战法",
+            "name": "均线推土机顺势慢牛战法 (经典)",
             "tier": "📈 中线波段",
             "description": "MA5>MA10>MA20多头顺势爬坡，价格贴合短期均线(乖离率<3.0%)次日开盘右侧建仓；跌破MA10或跌幅达5%纪律止损离场。",
             "default_params": {
@@ -77,7 +161,7 @@ class BacktestEngine:
             }
         },
         "MA520_GOLDEN_CROSS": {
-            "name": "520 经典均线趋势战法",
+            "name": "520 经典均线趋势战法 (经典)",
             "tier": "📈 中线波段",
             "description": "MA5上穿MA20金叉且MA20趋势向上，次日开盘进场；收盘有效击破MA20生命线次日开盘离场。",
             "default_params": {
@@ -203,18 +287,32 @@ class BacktestEngine:
 
         logger.info(f"Running zero-lookahead backtest '{strategy_id}' on {len(symbols_to_test)} symbols over {days} days...")
 
-        results = cls._simulate_portfolio(
-            symbols=symbols_to_test,
-            strategy_id=strategy_id,
-            params=params,
-            days=days,
-            start_date=start_date,
-            end_date=end_date,
-            initial_capital=initial_capital,
-            slippage_rate=slippage_rate,
-            commission_rate=commission_rate,
-            stamp_duty_rate=stamp_duty_rate
-        )
+        if strategy_meta.get("is_dca"):
+            results = cls._simulate_dca_portfolio(
+                symbols=symbols_to_test,
+                strategy_id=strategy_id,
+                params=params,
+                days=days,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                slippage_rate=slippage_rate,
+                commission_rate=commission_rate,
+                stamp_duty_rate=stamp_duty_rate,
+            )
+        else:
+            results = cls._simulate_portfolio(
+                symbols=symbols_to_test,
+                strategy_id=strategy_id,
+                params=params,
+                days=days,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                slippage_rate=slippage_rate,
+                commission_rate=commission_rate,
+                stamp_duty_rate=stamp_duty_rate
+            )
 
         results["strategy_id"] = strategy_id
         results["strategy_name"] = strategy_meta["name"]
@@ -635,6 +733,8 @@ class BacktestEngine:
                         )
                         if signal["buy"]:
                             candidates.append((sym, signal, current_date))
+                    # Rank multi-signal candidates by deterministic strategy score (no arbitrary dict order)
+                    candidates.sort(key=lambda x: float(x[1].get("score", 0.0)), reverse=True)
                     pending_entries = candidates[:projected_open_slots]
 
             # E. Daily Mark-to-Market Portfolio Equity & Authentic CSI 300 Benchmark
@@ -885,6 +985,10 @@ class BacktestEngine:
         current_date: str
     ) -> Dict[str, Any]:
         """Evaluate entry condition at Bar t Close (strictly using data <= current_date)."""
+        from services.quant_strategies import QuantStrategyEngine, UNIFIED_STRATEGIES
+        if strategy_id in UNIFIED_STRATEGIES:
+            return QuantStrategyEngine.evaluate_backtest_entry(strategy_id, params, sym_obj, current_date)
+
         df_d = sym_obj["daily"]
         if current_date not in df_d.index:
             return {"buy": False}
@@ -1009,6 +1113,12 @@ class BacktestEngine:
         hard_stop_pct = float(params.get("hard_stop_loss_pct", 0.07))
         if profit_ratio <= -hard_stop_pct:
             return {"exit": True, "reason": f"收盘触及硬止损阈值 ({profit_ratio*100:+.2f}%)"}
+
+        from services.quant_strategies import QuantStrategyEngine, UNIFIED_STRATEGIES
+        if strategy_id in UNIFIED_STRATEGIES:
+            unified_res = QuantStrategyEngine.evaluate_backtest_exit(strategy_id, params, sym_obj, current_date, pos, bar)
+            if unified_res is not None:
+                return unified_res
 
         if strategy_id == "WEEKLY_MA5_KDJ21":
             df_w = sym_obj["weekly"]
@@ -1138,4 +1248,764 @@ class BacktestEngine:
             "assessment_summary": f"回测无法执行: {reason}",
             "equity_curve": [],
             "trades": []
+        }
+
+    # ==================== Dedicated Long-Term ETF DCA & Scaling-Out Simulator ====================
+
+    @staticmethod
+    def _calc_rolling_hist_percentile(df_d: pd.DataFrame, idx_pos: int, window: int = 750) -> float:
+        """Strictly backward-looking historical price percentile (0~100%, zero lookahead)."""
+        start_i = max(0, idx_pos - window + 1)
+        win_slice = df_d.iloc[start_i: idx_pos + 1]
+        if win_slice.empty:
+            return 50.0
+        hi = float(win_slice["high"].max())
+        lo = float(win_slice["low"].min())
+        curr = float(df_d.iloc[idx_pos]["close"])
+        if hi <= lo:
+            return 50.0
+        return round(max(0.0, min(100.0, ((curr - lo) / (hi - lo)) * 100.0)), 1)
+
+    @staticmethod
+    def _is_weekly_inflection_up(df_w: pd.DataFrame, current_date: str) -> Tuple[bool, str]:
+        """
+        Check completed weekly bars (<= current_date) for weekly MA20 flattening/turning up
+        or weekly MA5/MA10 golden cross with improving MACD histogram (zero lookahead).
+        """
+        if df_w is None or df_w.empty:
+            return False, ""
+        w_prior = df_w[df_w["date"] <= current_date]
+        if len(w_prior) < 5:
+            return False, ""
+        w0 = w_prior.iloc[-1]
+        w1 = w_prior.iloc[-2]
+        w3 = w_prior.iloc[-4]
+        w_close = float(w0["close"])
+        w_ma5 = float(w0.get("ma5") or 0.0)
+        w_ma10 = float(w0.get("ma10") or 0.0)
+        w_ma20 = float(w0.get("ma20") or 0.0)
+        prev_w_ma20 = float(w1.get("ma20") or 0.0)
+        w3_ma20 = float(w3.get("ma20") or 0.0)
+        w_hist = float(w0.get("macd_hist") or 0.0)
+        prev_w_hist = float(w1.get("macd_hist") or 0.0)
+
+        # 1. Weekly MA20 flattening/turning up + close above weekly MA20
+        ma20_flat_or_up = (
+            w_ma20 > 0 and prev_w_ma20 > 0
+            and w_ma20 >= prev_w_ma20 * 0.997
+            and (w3_ma20 <= 0 or (w_ma20 - w3_ma20) / w3_ma20 >= -0.015)
+            and w_close >= w_ma20 * 0.995
+        )
+        # 2. Early bottom turn: weekly close > MA5 & MA5 >= MA10*0.995 & MACD histogram improving
+        early_turn = (
+            w_ma5 > 0 and w_ma10 > 0
+            and w_close > w_ma5
+            and w_ma5 >= w_ma10 * 0.995
+            and w_hist > prev_w_hist
+        )
+        if ma20_flat_or_up:
+            return True, f"周MA20走平拐头向上(周收¥{w_close:.3f}≥周MA20 ¥{w_ma20:.3f})"
+        if early_turn:
+            return True, f"周线底部拐头转强(周MA5上靠MA10且周MACD动能改善)"
+        return False, ""
+
+    @staticmethod
+    def _is_weekly_uptrend_channel(df_w: pd.DataFrame, current_date: str) -> Tuple[bool, float]:
+        """Return (in_uptrend_channel, weekly_ma10) using strictly completed weekly bars <= current_date."""
+        if df_w is None or df_w.empty:
+            return False, 0.0
+        w_prior = df_w[df_w["date"] <= current_date]
+        if len(w_prior) < 3:
+            return False, 0.0
+        w0 = w_prior.iloc[-1]
+        w_close = float(w0["close"])
+        w_ma5 = float(w0.get("ma5") or 0.0)
+        w_ma10 = float(w0.get("ma10") or 0.0)
+        w_ma20 = float(w0.get("ma20") or 0.0)
+        in_up = bool(w_ma5 > 0 and w_ma10 > 0 and w_ma20 > 0 and w_ma5 >= w_ma10 and w_ma10 >= w_ma20 * 0.99 and w_close > w_ma20)
+        return in_up, w_ma10
+
+    @classmethod
+    def _simulate_dca_portfolio(
+        cls,
+        symbols: List[str],
+        strategy_id: str,
+        params: Dict[str, Any],
+        days: int,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        initial_capital: float = 100000.0,
+        slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
+        commission_rate: float = DEFAULT_COMMISSION_RATE,
+        stamp_duty_rate: float = DEFAULT_STAMP_DUTY_RATE,
+    ) -> Dict[str, Any]:
+        """
+        Dedicated Long-Term ETF DCA & Scaling-Out Simulator (Zero Lookahead, Zero Hard Stop-Loss):
+        - Multi-tranche pyramid DCA: lower historical percentile -> larger installment multiplier (2.0x / 1.5x / 1.0x)
+        - No forced stop-loss (holds through bottom oscillations)
+        - 3-stage partial take-profit in rising channel: TP1 (30%) -> TP2 (50% of remaining) -> Tail exit on Weekly MA10 break / trailing pullback
+        - Strictly Bar t Close signal -> Bar t+1 Open execution with realistic friction & T+1 lock.
+        """
+        import concurrent.futures
+
+        # Fetch extra historical lookback (+300 bars) so rolling 3Y percentile is warm from Day 1
+        fetch_span = max(days + 320, 800)
+        stock_data = {}
+        all_dates = set()
+        max_workers = min(12, max(1, len(symbols)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futs = {executor.submit(cls._fetch_single_stock_data, sym, fetch_span, start_date): sym for sym in symbols}
+            for fut in concurrent.futures.as_completed(futs):
+                res = fut.result()
+                if res:
+                    sym, s_dict, d_list = res
+                    stock_data[sym] = s_dict
+                    all_dates.update(d_list)
+
+        sorted_dates = sorted(list(all_dates))
+        if start_date:
+            sorted_dates = [d for d in sorted_dates if d >= start_date]
+        if end_date:
+            sorted_dates = [d for d in sorted_dates if d <= end_date]
+        if not start_date and len(sorted_dates) > days:
+            sorted_dates = sorted_dates[-days:]
+
+        if not stock_data or len(sorted_dates) < 20:
+            return cls._empty_backtest_result(initial_capital, "历史K线数据不足，无法执行长线定投模拟回测。")
+
+        max_positions = 1 if len(symbols) == 1 else int(params.get("max_positions") or min(len(symbols), 3))
+        base_tranches = max(2, min(200, int(params.get("base_tranches") or 8)))
+        per_installment_amount = max(0.0, float(params.get("per_installment_amount") or 0.0))
+        dca_interval = max(1, int(params.get("dca_interval_days") or 10))
+        dca_weekday = int(params.get("dca_weekday")) if params.get("dca_weekday") is not None else -1  # -1=any, 0=Mon..4=Fri
+        max_entry_pct = float(params.get("max_entry_pct") or 55.0)
+        tp1_pct = float(params.get("tp1_pct") or 0.18)
+        tp2_pct = float(params.get("tp2_pct") or 0.32)
+        tail_dd_pct = float(params.get("tail_drawdown_pct") or 0.12)
+
+        if per_installment_amount > 0:
+            base_tranche_rmb = per_installment_amount
+            per_symbol_budget_cap = min(initial_capital, per_installment_amount * base_tranches)
+        else:
+            per_symbol_budget_cap = initial_capital / max_positions
+            base_tranche_rmb = per_symbol_budget_cap / base_tranches
+
+        stock_indexed = {}
+        for sym, d_dict in stock_data.items():
+            df_d = d_dict["df_daily"].copy()
+            df_d.set_index("date", inplace=True)
+            is_etf = sym.startswith(("51", "159", "56", "58", "15", "16", "501"))
+            stock_indexed[sym] = {
+                "name": d_dict["name"],
+                "daily": df_d,
+                "weekly": d_dict["df_weekly"],
+                "limit_pct": cls._get_price_limit_pct(sym, d_dict["name"]),
+                "is_etf": is_etf,
+            }
+
+        # Benchmarks
+        pool_benchmark_base = {}
+        for sym, s_obj in stock_indexed.items():
+            for d in sorted_dates:
+                if d in s_obj["daily"].index:
+                    pool_benchmark_base[sym] = float(s_obj["daily"].loc[d]["close"])
+                    break
+
+        df_csi300 = MarketDataService.get_index_kline("sh000300", days=max(len(sorted_dates) + 60, 800))
+        csi300_map: Dict[str, float] = {}
+        csi300_base_val: Optional[float] = None
+        if not df_csi300.empty:
+            raw_idx_map = {str(r["date"]): float(r["close"]) for _, r in df_csi300.iterrows() if float(r["close"]) > 0}
+            last_known = None
+            prior_d = [d for d in sorted(raw_idx_map.keys()) if d <= sorted_dates[0]]
+            if prior_d:
+                last_known = raw_idx_map[prior_d[-1]]
+            for d in sorted_dates:
+                if d in raw_idx_map:
+                    last_known = raw_idx_map[d]
+                if last_known is not None:
+                    csi300_map[d] = last_known
+            if sorted_dates[0] in csi300_map and csi300_map[sorted_dates[0]] > 0:
+                csi300_base_val = csi300_map[sorted_dates[0]]
+        benchmark_name = "沪深300指数 (sh000300)" if csi300_base_val else "标的池等权持有基准"
+
+        cash = initial_capital
+        positions: Dict[str, Dict[str, Any]] = {}
+        pending_buys: List[Tuple[str, float, str, str]] = []   # (sym, budget_rmb, reason, sig_date)
+        pending_sells: List[Tuple[str, float, str, int]] = []  # (sym, sell_ratio, reason, new_tp_stage)
+        completed_trades: List[Dict[str, Any]] = []
+        dca_executions: List[Dict[str, Any]] = []              # Full chronological BUY & SELL execution log
+        equity_curve: List[Dict[str, Any]] = []
+        total_fees = 0.0
+        peak_equity = initial_capital
+        total_dca_buys = 0
+        partial_tp_count = 0
+        bars_since_last_dca_check = dca_interval
+        has_weekday_filter = 0 <= dca_weekday <= 4
+        # Allow a 1-bar tolerance when weekday filter is active so 4-day holiday weeks do not skip a full cycle
+        eff_dca_interval = max(1, dca_interval - 1) if (has_weekday_filter and dca_interval >= 5) else dca_interval
+
+        def _exec_partial_sell(sym_code: str, pos_obj: Dict[str, Any], sell_dt: str, exec_p: float, ratio: float, reason_str: str, new_stage: int):
+            nonlocal cash, total_fees, partial_tp_count
+            tot_sh = pos_obj["shares"]
+            if ratio >= 0.99:
+                sell_sh = tot_sh
+            else:
+                sell_sh = int((tot_sh * ratio) // 100) * 100
+                if sell_sh < 100:
+                    sell_sh = tot_sh if tot_sh <= 200 else 100
+                sell_sh = min(sell_sh, tot_sh)
+            if sell_sh <= 0:
+                return
+
+            gross = round(sell_sh * exec_p, 2)
+            # ETFs are exempt from A-share stamp duty!
+            eff_stamp = 0.0 if stock_indexed[sym_code]["is_etf"] else stamp_duty_rate
+            stamp = round(gross * eff_stamp, 2)
+            comm = max(round(gross * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
+            sell_fee = stamp + comm
+            net_proceeds = gross - sell_fee
+            total_fees += sell_fee
+            cash += net_proceeds
+
+            frac = sell_sh / max(tot_sh, 1)
+            slice_cost = round(pos_obj["cost_basis"] * frac, 2)
+            slice_buy_fee = round(pos_obj["buy_fee"] * frac, 2)
+            avg_buy_p = round(pos_obj["cost_basis"] / max(tot_sh, 1), 3)
+            net_pnl = round(net_proceeds - slice_cost, 2)
+            ret_p = round((net_pnl / max(slice_cost, 1e-6)) * 100.0, 2)
+
+            completed_trades.append({
+                "trade_id": len(completed_trades) + 1,
+                "symbol": sym_code,
+                "name": pos_obj["name"],
+                "signal_date": pos_obj.get("first_buy_date", sell_dt),
+                "buy_date": pos_obj.get("first_buy_date", sell_dt),
+                "buy_price": avg_buy_p,
+                "entry_signal": f"累计定投{pos_obj['tranches_bought']}笔(摊薄均价¥{avg_buy_p:.3f})",
+                "sell_date": sell_dt,
+                "sell_price": round(exec_p, 3),
+                "shares": sell_sh,
+                "holding_days": max(1, pos_obj["bars_held"]),
+                "net_profit": net_pnl,
+                "return_pct": ret_p,
+                "exit_reason": reason_str,
+                "total_fee": round(slice_buy_fee + sell_fee, 2),
+            })
+
+            dca_executions.append({
+                "event_id": len(dca_executions) + 1,
+                "action": "SELL",
+                "symbol": sym_code,
+                "name": pos_obj["name"],
+                "date": sell_dt,
+                "price": round(exec_p, 3),
+                "shares": sell_sh,
+                "amount": gross,
+                "tranche_no": new_stage,
+                "avg_cost_after": avg_buy_p,
+                "reason": reason_str,
+                "return_pct": ret_p,
+                "net_profit": net_pnl,
+                "fee": round(sell_fee, 2),
+            })
+
+            rem_sh = tot_sh - sell_sh
+            if rem_sh <= 0:
+                positions.pop(sym_code, None)
+            else:
+                pos_obj["shares"] = rem_sh
+                pos_obj["cost_basis"] = round(pos_obj["cost_basis"] - slice_cost, 2)
+                pos_obj["buy_fee"] = round(pos_obj["buy_fee"] - slice_buy_fee, 2)
+                pos_obj["tp_stage"] = new_stage
+                partial_tp_count += 1
+
+        for idx, current_date in enumerate(sorted_dates):
+            # Unlock T+1
+            for sym, pos in positions.items():
+                if pos["last_buy_date"] < current_date:
+                    pos["can_sell"] = True
+                if current_date in stock_indexed[sym]["daily"].index:
+                    pos["bars_held"] += 1
+                    pos["bars_since_last_buy"] += 1
+
+            # 1. Execute queued partial/full take-profit sells at Open
+            todays_sells = pending_sells
+            pending_sells = []
+            for sym, ratio, reason_txt, new_stage in todays_sells:
+                if sym not in positions or not positions[sym]["can_sell"]:
+                    continue
+                s_obj = stock_indexed[sym]
+                if current_date not in s_obj["daily"].index:
+                    continue
+                bar = s_obj["daily"].loc[current_date]
+                open_p = float(bar["open"])
+                low_p = float(bar["low"])
+                exec_p = max(round(open_p * (1.0 - slippage_rate), 3), low_p, 0.01)
+                _exec_partial_sell(sym, positions[sym], current_date, exec_p, ratio, reason_txt, new_stage)
+
+            # 2. Execute queued DCA buys / add-ons at Open
+            todays_buys = pending_buys
+            pending_buys = []
+            for sym, budget_rmb, reason_txt, sig_date in todays_buys:
+                if sym not in stock_indexed or current_date not in stock_indexed[sym]["daily"].index:
+                    continue
+                if sym not in positions and len(positions) >= max_positions:
+                    continue
+                s_obj = stock_indexed[sym]
+                bar = s_obj["daily"].loc[current_date]
+                open_p = float(bar["open"])
+                high_p = float(bar["high"])
+                exec_p = min(round(open_p * (1.0 + slippage_rate), 3), high_p)
+                if exec_p <= 0:
+                    continue
+
+                # Respect per-symbol budget cap and available cash
+                already_invested = positions[sym]["cost_basis"] if sym in positions else 0.0
+                rem_sym_cap = max(0.0, per_symbol_budget_cap * 1.15 - already_invested)
+                eff_budget = min(budget_rmb, rem_sym_cap, cash * 0.96)
+                shares = cls._calc_board_shares(sym, eff_budget, exec_p)
+                if shares <= 0:
+                    continue
+
+                gross = round(shares * exec_p, 2)
+                comm = max(round(gross * commission_rate, 2), cls.DEFAULT_MIN_COMMISSION)
+                cost_add = gross + comm
+                if cash < cost_add:
+                    continue
+
+                cash -= cost_add
+                total_fees += comm
+                total_dca_buys += 1
+
+                if sym in positions:
+                    p = positions[sym]
+                    p["shares"] += shares
+                    p["cost_basis"] = round(p["cost_basis"] + cost_add, 2)
+                    p["buy_fee"] = round(p["buy_fee"] + comm, 2)
+                    p["buy_price"] = round(p["cost_basis"] / p["shares"], 3)
+                    p["last_buy_date"] = current_date
+                    p["bars_since_last_buy"] = 0
+                    p["tranches_bought"] += 1
+                    p["can_sell"] = False
+                else:
+                    positions[sym] = {
+                        "name": s_obj["name"],
+                        "shares": shares,
+                        "cost_basis": cost_add,
+                        "buy_fee": comm,
+                        "buy_price": round(cost_add / shares, 3),
+                        "first_buy_date": current_date,
+                        "last_buy_date": current_date,
+                        "bars_held": 0,
+                        "bars_since_last_buy": 0,
+                        "tranches_bought": 1,
+                        "tp_stage": 0,
+                        "trailing_high": high_p,
+                        "can_sell": False,
+                        "last_mark_price": exec_p,
+                    }
+
+                p_now = positions[sym]
+                dca_executions.append({
+                    "event_id": len(dca_executions) + 1,
+                    "action": "BUY",
+                    "symbol": sym,
+                    "name": s_obj["name"],
+                    "date": current_date,
+                    "price": round(exec_p, 3),
+                    "shares": shares,
+                    "amount": gross,
+                    "tranche_no": p_now["tranches_bought"],
+                    "avg_cost_after": p_now["buy_price"],
+                    "reason": reason_txt,
+                    "return_pct": None,
+                    "net_profit": None,
+                    "fee": round(comm, 2),
+                })
+
+            # 3. Close Evaluation: Check 3-stage Take-Profit (NO HARD STOP-LOSS!) and DCA Entry/Add-on Signals
+            if idx < len(sorted_dates) - 1:
+                weekday_ok = (not has_weekday_filter) or (pd.Timestamp(current_date).weekday() == dca_weekday)
+                dca_schedule_due = weekday_ok and (bars_since_last_dca_check >= eff_dca_interval)
+                new_entry_candidates: List[Tuple[float, str, float, str, str]] = []
+
+                for sym, s_obj in stock_indexed.items():
+                    df_d = s_obj["daily"]
+                    if current_date not in df_d.index:
+                        continue
+                    idx_pos = df_d.index.get_loc(current_date)
+                    if isinstance(idx_pos, (slice, np.ndarray)) or idx_pos < 60:
+                        continue
+                    bar = df_d.iloc[idx_pos]
+                    close_p = float(bar["close"])
+                    high_p = float(bar["high"])
+                    ma250 = float(bar.get("ma250") or 0.0)
+                    hist_pct = cls._calc_rolling_hist_percentile(df_d, idx_pos, window=750)
+                    in_up_channel, w_ma10 = cls._is_weekly_uptrend_channel(s_obj["weekly"], current_date)
+
+                    # A. Held Position: Check 3-Stage Partial Take-Profit ONLY (Zero Stop-Loss!)
+                    if sym in positions:
+                        pos = positions[sym]
+                        pos["trailing_high"] = max(pos["trailing_high"], high_p)
+                        avg_cost = pos["cost_basis"] / max(pos["shares"], 1)
+                        profit_ratio = (close_p - avg_cost) / max(avg_cost, 1e-6)
+                        peak_dd = (pos["trailing_high"] - close_p) / max(pos["trailing_high"], 1e-6)
+                        stage = pos["tp_stage"]
+
+                        if pos["can_sell"]:
+                            if stage == 0 and (profit_ratio >= tp1_pct or (hist_pct >= 78.0 and profit_ratio >= 0.10)):
+                                pending_sells.append((sym, 0.30, f"上升通道一档止盈30%(浮盈{profit_ratio*100:+.1f}%, 历史分位{hist_pct:.0f}%)", 1))
+                                continue
+                            elif stage == 1 and (profit_ratio >= tp2_pct or (hist_pct >= 88.0 and profit_ratio >= 0.18)):
+                                pending_sells.append((sym, 0.50, f"上升通道二档止盈50%余仓(浮盈{profit_ratio*100:+.1f}%, 历史分位{hist_pct:.0f}%)", 2))
+                                continue
+                            elif stage >= 1 and profit_ratio > 0.03 and (
+                                (w_ma10 > 0 and close_p < w_ma10 * 0.99) or peak_dd >= tail_dd_pct
+                            ):
+                                reason_tail = f"尾仓趋势止盈清仓(跌破10周线/回撤{peak_dd*100:.1f}%, 锁盈{profit_ratio*100:+.1f}%)"
+                                pending_sells.append((sym, 1.0, reason_tail, 3))
+                                continue
+
+                        # B. Held Position DCA Add-on (only if not yet in take-profit stage & enough interval elapsed)
+                        if stage == 0 and pos["bars_since_last_buy"] >= eff_dca_interval and weekday_ok and hist_pct <= max_entry_pct:
+                            mult = 2.0 if hist_pct <= 15.0 else (1.5 if hist_pct <= 30.0 else 1.0)
+                            allow_add = True
+                            if strategy_id == "ETF_MA250_VALUE_DCA" and ma250 > 0:
+                                allow_add = (close_p <= ma250 * 1.03)
+                                if close_p <= ma250 * 0.80:
+                                    mult = 2.0
+                                elif close_p <= ma250 * 0.90:
+                                    mult = 1.5
+                            if allow_add:
+                                pending_buys.append((sym, base_tranche_rmb * mult, f"低位金字塔定投加仓({mult:.1f}x, 历史分位{hist_pct:.0f}%)", current_date))
+
+                    # C. New Position Initial Entry (collect candidates & rank by strategy-specific score)
+                    elif len(positions) < max_positions and hist_pct <= max_entry_pct:
+                        mult = 2.0 if hist_pct <= 15.0 else (1.5 if hist_pct <= 30.0 else 1.0)
+                        trigger_ok = False
+                        trigger_reason = ""
+                        cand_score = 0.0
+                        if strategy_id == "ETF_WEEKLY_INFLECTION_DCA":
+                            # Event-driven weekly inflection: exempt from dca_weekday gating!
+                            inf_ok, inf_note = cls._is_weekly_inflection_up(s_obj["weekly"], current_date)
+                            if inf_ok:
+                                trigger_ok = True
+                                trigger_reason = f"{inf_note} + 历史分位{hist_pct:.0f}%({mult:.1f}x建底仓)"
+                                # Score by inflection strength + proximity to weekly MA20 + low percentile
+                                df_w = s_obj["weekly"]
+                                w_prior = df_w[df_w["date"] <= current_date] if (df_w is not None and not df_w.empty) else pd.DataFrame()
+                                prox_bonus = 0.0
+                                slope_bonus = 0.0
+                                if len(w_prior) >= 2:
+                                    w0 = w_prior.iloc[-1]
+                                    w1 = w_prior.iloc[-2]
+                                    w_ma20 = float(w0.get("ma20") or 0.0)
+                                    prev_w_ma20 = float(w1.get("ma20") or 0.0)
+                                    if w_ma20 > 0:
+                                        prox_bonus = max(0.0, 20.0 - abs(close_p - w_ma20) / w_ma20 * 100.0)
+                                    if w_ma20 > 0 and prev_w_ma20 > 0:
+                                        slope_bonus = ((w_ma20 - prev_w_ma20) / prev_w_ma20) * 500.0
+                                type_bonus = 10.0 if "周MA20" in inf_note else 4.0
+                                cand_score = type_bonus + prox_bonus + slope_bonus + (100.0 - hist_pct) * 0.25
+                        elif strategy_id == "ETF_VALUE_PYRAMID_DCA":
+                            if dca_schedule_due:
+                                trigger_ok = True
+                                trigger_reason = f"纯历史分位金字塔首笔定投(分位{hist_pct:.0f}%, {mult:.1f}x)"
+                                cand_score = 100.0 - hist_pct
+                        elif strategy_id == "ETF_MA250_VALUE_DCA":
+                            if ma250 > 0 and close_p <= ma250 * 1.02 and dca_schedule_due:
+                                trigger_ok = True
+                                trigger_reason = f"年线下方价值吸筹首笔定投(分位{hist_pct:.0f}%, {mult:.1f}x)"
+                                cand_score = ((ma250 - close_p) / ma250) * 100.0 + (100.0 - hist_pct) * 0.1
+
+                        if trigger_ok:
+                            new_entry_candidates.append((cand_score, sym, base_tranche_rmb * mult, trigger_reason, current_date))
+
+                if new_entry_candidates:
+                    slots_open = max(0, max_positions - len(positions))
+                    new_entry_candidates.sort(key=lambda x: x[0], reverse=True)
+                    for _, sym, b_rmb, t_reason, s_dt in new_entry_candidates[:slots_open]:
+                        pending_buys.append((sym, b_rmb, t_reason, s_dt))
+                    if strategy_id in ("ETF_VALUE_PYRAMID_DCA", "ETF_MA250_VALUE_DCA"):
+                        bars_since_last_dca_check = 0
+                elif dca_schedule_due and strategy_id in ("ETF_VALUE_PYRAMID_DCA", "ETF_MA250_VALUE_DCA"):
+                    bars_since_last_dca_check = 0
+                else:
+                    bars_since_last_dca_check += 1
+
+            # 4. Daily Mark-to-Market Equity
+            pos_val = 0.0
+            for sym, pos in positions.items():
+                if current_date in stock_indexed[sym]["daily"].index:
+                    c_p = float(stock_indexed[sym]["daily"].loc[current_date]["close"])
+                    pos["last_mark_price"] = c_p
+                pos_val += pos["shares"] * float(pos.get("last_mark_price") or pos["buy_price"])
+
+            total_equity = round(cash + pos_val, 2)
+            peak_equity = max(peak_equity, total_equity)
+            dd_pct = round((total_equity - peak_equity) / peak_equity * 100.0, 2)
+
+            pool_val, pool_cnt = 0.0, 0
+            for sym, base_p in pool_benchmark_base.items():
+                if sym in stock_indexed and current_date in stock_indexed[sym]["daily"].index:
+                    pool_val += float(stock_indexed[sym]["daily"].loc[current_date]["close"]) / base_p
+                    pool_cnt += 1
+            pool_bench_eq = round(initial_capital * (pool_val / pool_cnt if pool_cnt > 0 else 1.0), 2)
+            bench_eq = round(initial_capital * (csi300_map[current_date] / csi300_base_val), 2) if (csi300_base_val and current_date in csi300_map) else pool_bench_eq
+
+            equity_curve.append({
+                "date": current_date,
+                "equity": total_equity,
+                "cash": round(cash, 2),
+                "position_count": len(positions),
+                "benchmark": bench_eq,
+                "pool_benchmark": pool_bench_eq,
+                "drawdown_pct": dd_pct,
+            })
+
+        # Settle remaining open positions at final close
+        if positions and sorted_dates:
+            final_dt = sorted_dates[-1]
+            for sym in list(positions.keys()):
+                p_obj = positions[sym]
+                final_c = float(stock_indexed[sym]["daily"].loc[final_dt]["close"]) if final_dt in stock_indexed[sym]["daily"].index else float(p_obj["last_mark_price"])
+                _exec_partial_sell(sym, p_obj, final_dt, max(round(final_c * (1.0 - slippage_rate), 3), 0.01), 1.0, "回测期末按收盘价清算余仓", 3)
+            if equity_curve:
+                equity_curve[-1]["equity"] = round(cash, 2)
+                equity_curve[-1]["cash"] = round(cash, 2)
+                equity_curve[-1]["position_count"] = 0
+
+        # Synthesize standard BacktestResult metrics
+        final_eq = equity_curve[-1]["equity"] if equity_curve else initial_capital
+        total_ret_pct = round((final_eq - initial_capital) / initial_capital * 100.0, 2)
+        years = max(len(sorted_dates) / 244.0, 0.1)
+        cagr = round(((final_eq / initial_capital) ** (1.0 / years) - 1.0) * 100.0, 2) if final_eq > 0 else -100.0
+        bench_ret_pct = round((equity_curve[-1]["benchmark"] - initial_capital) / initial_capital * 100.0, 2) if equity_curve else 0.0
+        pool_bench_ret_pct = round((equity_curve[-1]["pool_benchmark"] - initial_capital) / initial_capital * 100.0, 2) if equity_curve else 0.0
+        alpha_pct = round(total_ret_pct - bench_ret_pct, 2)
+        max_dd_pct = abs(min([p["drawdown_pct"] for p in equity_curve])) if equity_curve else 0.0
+
+        total_trades = len(completed_trades)
+        wins = [t for t in completed_trades if t["net_profit"] > 0]
+        losses = [t for t in completed_trades if t["net_profit"] <= 0]
+        win_rate = round(len(wins) / total_trades * 100.0, 2) if total_trades > 0 else 0.0
+        total_gain = sum(t["net_profit"] for t in wins)
+        total_loss = abs(sum(t["net_profit"] for t in losses))
+        p_l_ratio = round(total_gain / (total_loss + 1e-6), 2) if total_loss > 0 else (9.99 if total_gain > 0 else 1.0)
+        avg_win_pct = round(float(np.mean([t["return_pct"] for t in wins])), 2) if wins else 0.0
+        avg_loss_pct = round(float(np.mean([t["return_pct"] for t in losses])), 2) if losses else 0.0
+        avg_hold = round(float(np.mean([t["holding_days"] for t in completed_trades])), 1) if completed_trades else 0.0
+
+        sharpe, sortino, annual_vol, beta = 0.0, 0.0, 0.0, 1.0
+        if len(equity_curve) > 2:
+            eq_s = pd.Series([p["equity"] for p in equity_curve])
+            d_rets = eq_s.pct_change().dropna()
+            std = d_rets.std()
+            if std > 1e-6:
+                sharpe = round((d_rets.mean() - (0.02 / 244)) / std * math.sqrt(244), 2)
+                annual_vol = round(std * math.sqrt(244) * 100.0, 2)
+            ds = d_rets[d_rets < 0]
+            sortino = round((d_rets.mean() - (0.02 / 244)) / (ds.std() * math.sqrt(244)), 2) if (len(ds) > 1 and ds.std() > 1e-6) else sharpe
+            b_rets = pd.Series([p["benchmark"] for p in equity_curve]).pct_change().dropna()
+            if len(d_rets) == len(b_rets) and b_rets.std() > 1e-6:
+                var_b = float(np.var(b_rets))
+                beta = round(float(np.cov(d_rets, b_rets)[0][1] / var_b), 2) if var_b > 1e-6 else 1.0
+
+        calmar = round(cagr / (max_dd_pct + 1e-4), 2)
+        max_consec_loss = 0
+        cur_streak = 0
+        for t in completed_trades:
+            if t["net_profit"] <= 0:
+                cur_streak += 1
+                max_consec_loss = max(max_consec_loss, cur_streak)
+            else:
+                cur_streak = 0
+
+        monthly_matrix = {}
+        df_eq = pd.DataFrame(equity_curve)
+        if not df_eq.empty:
+            df_eq["dt"] = pd.to_datetime(df_eq["date"])
+            df_eq["year"] = df_eq["dt"].dt.year
+            df_eq["month"] = df_eq["dt"].dt.month
+            for yr, yg in df_eq.groupby("year"):
+                monthly_matrix[str(yr)] = {}
+                for m, mg in yg.groupby("month"):
+                    ms, me = float(mg.iloc[0]["equity"]), float(mg.iloc[-1]["equity"])
+                    monthly_matrix[str(yr)][str(m)] = round((me - ms) / ms * 100.0, 2)
+                monthly_matrix[str(yr)]["total"] = round((float(yg.iloc[-1]["equity"]) - float(yg.iloc[0]["equity"])) / float(yg.iloc[0]["equity"]) * 100.0, 2)
+
+        pnl_bins = [
+            {"label": "<-7%", "min": -999.0, "max": -7.0, "count": 0},
+            {"label": "-7%~-4%", "min": -7.0, "max": -4.0, "count": 0},
+            {"label": "-4%~-2%", "min": -4.0, "max": -2.0, "count": 0},
+            {"label": "-2%~0%", "min": -2.0, "max": 0.0, "count": 0},
+            {"label": "0%~+3%", "min": 0.0, "max": 3.0, "count": 0},
+            {"label": "+3%~+6%", "min": 3.0, "max": 6.0, "count": 0},
+            {"label": "+6%~+10%", "min": 6.0, "max": 10.0, "count": 0},
+            {"label": "+10%~+18%", "min": 10.0, "max": 18.0, "count": 0},
+            {"label": ">+18%", "min": 18.0, "max": 999.0, "count": 0},
+        ]
+        for t in completed_trades:
+            r_v = t["return_pct"]
+            for b in pnl_bins:
+                if (b["min"] <= r_v < b["max"]) or (b["max"] == 999.0 and r_v >= b["min"]):
+                    b["count"] += 1
+                    break
+
+        step = max(1, len(equity_curve) // 120)
+        sampled_curve = equity_curve[::step]
+        if equity_curve and sampled_curve[-1]["date"] != equity_curve[-1]["date"]:
+            sampled_curve.append(equity_curve[-1])
+
+        sym_summary_map = {}
+        for t in completed_trades:
+            s = t["symbol"]
+            if s not in sym_summary_map:
+                sym_summary_map[s] = {"symbol": s, "name": t["name"], "trades_count": 0, "win_count": 0, "total_profit": 0.0}
+            sym_summary_map[s]["trades_count"] += 1
+            if t["net_profit"] > 0:
+                sym_summary_map[s]["win_count"] += 1
+            sym_summary_map[s]["total_profit"] = round(sym_summary_map[s]["total_profit"] + t["net_profit"], 2)
+
+        dca_summary = "\n".join([
+            f"### 🛡️ 【{cls.PRESET_STRATEGIES[strategy_id]['name']}】专享长线定投分批止盈回测报告",
+            f"- **收益与基准对比**：定投累计收益 **{total_ret_pct:+.2f}%** (年化 **{cagr:+.2f}%**) | 同期【{benchmark_name}】 **{bench_ret_pct:+.2f}%**，超额 Alpha **{alpha_pct:+.2f}%** (标的池等权死拿参考: {pool_bench_ret_pct:+.2f}%)。",
+            f"- **金字塔定投与分批收割**：全程 **零硬止损**，累计执行低位金字塔定投 **{total_dca_buys}** 笔，触发上升通道分批止盈 **{partial_tp_count}** 次，结案卖出 **{total_trades}** 笔（胜率 **{win_rate:.1f}%**，盈亏比 **{p_l_ratio:.2f} : 1**）。",
+            f"- **回撤与成本控制**：最大回撤 **{max_dd_pct:.2f}%**，夏普比率 **{sharpe:.2f}**，累计真实佣金滑点 **¥{total_fees:,.2f}** 元（ETF 卖出免征印花税）。",
+        ])
+
+        return {
+            "status": "success",
+            "execution_mode": "DCA_SCALING_ZERO_LOOKAHEAD",
+            "benchmark_name": benchmark_name,
+            "pool_benchmark_return_pct": pool_bench_ret_pct,
+            "rejected_limit_up_count": 0,
+            "deferred_limit_down_count": 0,
+            "test_days": len(sorted_dates),
+            "start_date": sorted_dates[0],
+            "end_date": sorted_dates[-1],
+            "initial_capital": initial_capital,
+            "final_equity": final_eq,
+            "symbols_with_trades": sorted(list(sym_summary_map.values()), key=lambda x: x["trades_count"], reverse=True),
+            "total_return_pct": total_ret_pct,
+            "annualized_return_pct": cagr,
+            "benchmark_return_pct": bench_ret_pct,
+            "alpha_pct": alpha_pct,
+            "win_rate": win_rate,
+            "profit_loss_ratio": p_l_ratio,
+            "profit_factor": p_l_ratio,
+            "avg_win_pct": avg_win_pct,
+            "avg_loss_pct": avg_loss_pct,
+            "max_drawdown_pct": max_dd_pct,
+            "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "annual_volatility": annual_vol,
+            "beta": beta,
+            "calmar_ratio": calmar,
+            "monthly_matrix": monthly_matrix,
+            "pnl_distribution": pnl_bins,
+            "total_trades": total_trades,
+            "winning_trades_count": len(wins),
+            "losing_trades_count": len(losses),
+            "avg_holding_days": avg_hold,
+            "max_consecutive_losses": max_consec_loss,
+            "total_friction_fees": round(total_fees, 2),
+            "dca_stats": {
+                "total_dca_buys": total_dca_buys,
+                "partial_tp_count": partial_tp_count,
+                "disable_stop_loss": True,
+            },
+            "dca_executions": dca_executions,
+            "assessment_summary": dca_summary,
+            "equity_curve": sampled_curve,
+            "trades": completed_trades,
+        }
+
+    @classmethod
+    def compare_dca_strategies(
+        cls,
+        symbol: Optional[str] = None,
+        pool_type: Optional[str] = "ETF_CORE",
+        days: int = 750,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        initial_capital: float = 100000.0,
+        slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
+        commission_rate: float = DEFAULT_COMMISSION_RATE,
+        stamp_duty_rate: float = DEFAULT_STAMP_DUTY_RATE,
+        custom_params: Optional[Dict[str, Any]] = None,
+        per_strategy_params: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Run all 3 Long-Term ETF DCA strategies side-by-side on the exact same target & window with per-strategy parameter isolation."""
+        dca_ids = [
+            "ETF_WEEKLY_INFLECTION_DCA",
+            "ETF_VALUE_PYRAMID_DCA",
+            "ETF_MA250_VALUE_DCA",
+        ]
+        comparisons = []
+        applied_params_by_strategy: Dict[str, Dict[str, Any]] = {}
+        for sid in dca_ids:
+            strat_defaults = cls.PRESET_STRATEGIES[sid]["default_params"]
+            if per_strategy_params and isinstance(per_strategy_params.get(sid), dict):
+                eff_custom = per_strategy_params[sid]
+            else:
+                eff_custom = custom_params
+            resolved_params = {**strat_defaults, **(eff_custom or {})}
+            applied_params_by_strategy[sid] = resolved_params
+
+            res = cls.run_backtest(
+                strategy_id=sid,
+                symbol=symbol,
+                pool_type=pool_type,
+                days=days,
+                start_date=start_date,
+                end_date=end_date,
+                initial_capital=initial_capital,
+                slippage_rate=slippage_rate,
+                commission_rate=commission_rate,
+                stamp_duty_rate=stamp_duty_rate,
+                custom_params=eff_custom,
+            )
+            dca_st = res.get("dca_stats") or {}
+            # Composite score: rewards return & sharpe while penalizing max drawdown
+            comp_score = round(
+                float(res.get("total_return_pct") or 0.0)
+                - 0.8 * float(res.get("max_drawdown_pct") or 0.0)
+                + 8.0 * float(res.get("sharpe_ratio") or 0.0),
+                2,
+            )
+            comparisons.append({
+                "strategy_id": sid,
+                "strategy_name": res.get("strategy_name", sid),
+                "total_return_pct": res.get("total_return_pct", 0.0),
+                "annualized_return_pct": res.get("annualized_return_pct", 0.0),
+                "benchmark_return_pct": res.get("benchmark_return_pct", 0.0),
+                "pool_benchmark_return_pct": res.get("pool_benchmark_return_pct", 0.0),
+                "alpha_pct": res.get("alpha_pct", 0.0),
+                "max_drawdown_pct": res.get("max_drawdown_pct", 0.0),
+                "sharpe_ratio": res.get("sharpe_ratio", 0.0),
+                "win_rate": res.get("win_rate", 0.0),
+                "profit_loss_ratio": res.get("profit_loss_ratio", 0.0),
+                "total_trades": res.get("total_trades", 0),
+                "total_dca_buys": dca_st.get("total_dca_buys", 0),
+                "partial_tp_count": dca_st.get("partial_tp_count", 0),
+                "total_friction_fees": res.get("total_friction_fees", 0.0),
+                "composite_score": comp_score,
+                "target_desc": res.get("target_desc", ""),
+                "date_range_desc": res.get("date_range_desc", ""),
+                "applied_params": resolved_params,
+            })
+
+        ranked = sorted(comparisons, key=lambda x: x["composite_score"], reverse=True)
+        winner = ranked[0] if ranked else None
+        return {
+            "status": "success",
+            "target_desc": comparisons[0]["target_desc"] if comparisons else "",
+            "date_range_desc": comparisons[0]["date_range_desc"] if comparisons else "",
+            "winner_strategy_id": winner["strategy_id"] if winner else "",
+            "winner_strategy_name": winner["strategy_name"] if winner else "",
+            "comparisons": comparisons,
+            "applied_params": custom_params or {},
+            "applied_params_by_strategy": applied_params_by_strategy,
         }

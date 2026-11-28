@@ -244,6 +244,23 @@ export interface BacktestPoolItem {
   name: string;
 }
 
+export interface BacktestDcaExecution {
+  event_id: number;
+  action: 'BUY' | 'SELL';
+  symbol: string;
+  name: string;
+  date: string;
+  price: number;
+  shares: number;
+  amount: number;
+  tranche_no: number;
+  avg_cost_after: number;
+  reason: string;
+  return_pct?: number | null;
+  net_profit?: number | null;
+  fee: number;
+}
+
 export interface BacktestTradeItem {
   trade_id: number;
   symbol: string;
@@ -308,6 +325,12 @@ export interface BacktestResult {
   losing_trades_count: number;
   avg_holding_days: number;
   max_consecutive_losses: number;
+  dca_stats?: {
+    total_dca_buys: number;
+    partial_tp_count: number;
+    disable_stop_loss: boolean;
+  };
+  dca_executions?: BacktestDcaExecution[];
   total_friction_fees: number;
   assessment_summary: string;
   equity_curve: BacktestEquityPoint[];
@@ -326,15 +349,102 @@ export interface BacktestResult {
 
 
 
+export interface BacktestSavedRecord {
+  id: number;
+  strategy_id: string;
+  strategy_name: string;
+  is_dca: boolean;
+  target_type: string;
+  symbol?: string | null;
+  pool_type?: string | null;
+  target_desc?: string;
+  test_days: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  initial_capital: number;
+  params: Record<string, any>;
+  total_return_pct: number;
+  annualized_return_pct: number;
+  benchmark_return_pct: number;
+  alpha_pct: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  win_rate: number;
+  profit_loss_ratio: number;
+  total_trades: number;
+  total_dca_buys: number;
+  partial_tp_count: number;
+  note?: string | null;
+  created_at: string;
+}
+
+export interface DcaParams {
+  dca_interval_days: number;
+  dca_weekday: number;
+  base_tranches: number;
+  per_installment_amount?: number;
+  max_entry_pct: number;
+  tp1_pct: number;
+  tp2_pct: number;
+  tail_drawdown_pct: number;
+  max_positions: number;
+}
+
+export interface BacktestDcaCompareItem {
+  strategy_id: string;
+  strategy_name: string;
+  total_return_pct: number;
+  annualized_return_pct: number;
+  benchmark_return_pct: number;
+  pool_benchmark_return_pct: number;
+  alpha_pct: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  win_rate: number;
+  profit_loss_ratio: number;
+  total_trades: number;
+  total_dca_buys: number;
+  partial_tp_count: number;
+  total_friction_fees: number;
+  composite_score: number;
+  applied_params?: Partial<DcaParams>;
+}
+
+export interface BacktestDcaCompareResponse {
+  status: string;
+  target_desc: string;
+  date_range_desc: string;
+  winner_strategy_id: string;
+  winner_strategy_name: string;
+  comparisons: BacktestDcaCompareItem[];
+}
+
 export interface AIOptimizeResult {
   status: string;
   source?: string;
+  is_dca?: boolean;
+  recommended_strategy_id?: string;
   diagnosis_summary: string;
   key_flaws: string[];
   recommended_params: {
-    hard_stop_loss_pct: number;
-    target_profit_pct: number;
+    hard_stop_loss_pct?: number;
+    target_profit_pct?: number;
     max_positions: number;
+    dca_interval_days?: number;
+    dca_weekday?: number;
+    base_tranches?: number;
+    per_installment_amount?: number;
+    max_entry_pct?: number;
+    tp1_pct?: number;
+    tp2_pct?: number;
+    tail_drawdown_pct?: number;
+  };
+  recommended_params_by_strategy?: Record<string, Partial<DcaParams>>;
+  verified_metrics?: {
+    before: Record<string, any>;
+    after: Record<string, any>;
+    improved: boolean;
+    note?: string;
   };
   rationale: string;
   expected_impact: {

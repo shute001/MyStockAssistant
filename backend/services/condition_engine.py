@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import datetime
 from typing import List, Dict, Any, Optional
@@ -194,8 +195,8 @@ class ConditionEngine:
                     "max_tokens": 220
                 }
                 timeout = httpx.Timeout(4.5, connect=2.0)
-                with httpx.Client(timeout=timeout) as client:
-                    resp = client.post(base_url, headers=headers, json=payload)
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    resp = await client.post(base_url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
                         raw_ans = data["choices"][0]["message"]["content"].strip()
@@ -264,9 +265,9 @@ class ConditionEngine:
         if not active_conditions:
             return []
 
-        # Collect unique symbols
+        # Collect unique symbols & fetch quotes off the event loop
         symbols = list({c.symbol for c in active_conditions})
-        batch_quotes = MarketDataService.get_batch_realtime_quotes(symbols)
+        batch_quotes = await asyncio.to_thread(MarketDataService.get_batch_realtime_quotes, symbols)
 
         # Pre-load active held positions (current_volume > 0)
         positions_map = {
@@ -279,12 +280,43 @@ class ConditionEngine:
         triggered_alerts: List[AlertNotification] = []
         push_cfg = db.query(PushConfig).first()
 
-        # Fetch cached macro context once per batch if any condition requires AI buy recheck
+        # Fetch cached macro context once per batch off the event loop if any condition requires AI buy recheck
         has_buy_recheck = any(
             c.require_ai_recheck and c.condition_type.upper() in ("BUY_PRICE_REACHED", "TARGET_BUY_PRICE")
             for c in active_conditions
         )
-        macro_context = MarketDataService.get_market_macro_context() if has_buy_recheck else None
+        macro_context = (
+            await asyncio.to_thread(MarketDataService.get_market_macro_context)
+            if has_buy_recheck
+            else None
+        )
+
+        # Deduplicated per-symbol indicators cache (avoid re-fetching 365-day K-lines per condition)
+        indicators_cache: Dict[str, Dict[str, Any]] = {}
+        symbols_needing_ind = list({
+            c.symbol for c in active_conditions
+            if (
+                c.condition_type.upper() in (
+                    "MA_CROSS_BELOW", "MA_CROSS_ABOVE", "MACD_DEATH_CROSS", "MACD_GOLDEN_CROSS",
+                    "BUY_PRICE_REACHED", "TARGET_BUY_PRICE", "TRAILING_STOP"
+                )
+                or c.require_ai_recheck
+            )
+        })
+        if symbols_needing_ind:
+            name_by_sym = {c.symbol: c.name for c in active_conditions}
+            def _fetch_ind_batch(sym_list: List[str]) -> Dict[str, Dict[str, Any]]:
+                res_map: Dict[str, Dict[str, Any]] = {}
+                for s in sym_list:
+                    try:
+                        res_map[s] = MarketDataService.get_stock_indicators_summary(
+                            s, name_by_sym.get(s, s), preloaded_quote=batch_quotes.get(s)
+                        )
+                    except Exception as ex:
+                        logger.debug(f"Indicator preload skipped for {s}: {ex}")
+                        res_map[s] = {}
+                return res_map
+            indicators_cache = await asyncio.to_thread(_fetch_ind_batch, symbols_needing_ind)
 
         for cond in active_conditions:
             quote = batch_quotes.get(cond.symbol, {})
@@ -308,19 +340,14 @@ class ConditionEngine:
                 cost_price = None
                 profit_ratio = None
 
-            # Update highest price seen for trailing stop calculation
-            if cond.highest_price is None or current_price > cond.highest_price:
-                cond.highest_price = current_price
+            # Fetch cached technical indicators (deduplicated across conditions of the same symbol)
+            indicators: Dict[str, Any] = indicators_cache.get(cond.symbol, {})
 
-            # Fetch technical indicators if needed
-            indicators: Dict[str, Any] = {}
-            need_indicators = cond.condition_type in (
-                "MA_CROSS_BELOW", "MA_CROSS_ABOVE", "MACD_DEATH_CROSS", "MACD_GOLDEN_CROSS",
-                "BUY_PRICE_REACHED", "TARGET_BUY_PRICE"
-            ) or cond.require_ai_recheck
-
-            if need_indicators:
-                indicators = MarketDataService.get_stock_indicators_summary(cond.symbol, cond.name, db=db)
+            # Update highest price seen for trailing stop calculation (seeded with intraday/recent high)
+            intraday_high = float(quote.get("high_price") or indicators.get("high") or current_price)
+            candidate_high = max(current_price, intraday_high)
+            if cond.highest_price is None or candidate_high > cond.highest_price:
+                cond.highest_price = round(candidate_high, 3)
 
             # Evaluate condition
             is_hit = False
@@ -380,49 +407,71 @@ class ConditionEngine:
                         title = f"🔔 [买入提醒] {cond.name} ({cond.symbol}) 触及预设买入价"
                         reason = f"现价 ¥{current_price:.2f} 已到达设定目标买入价 ¥{target_val:.2f}"
 
-            # 4. MA Breakdown (跌破均线)
+            # 4. MA Breakdown (跌破均线 — 严格穿越判定: 前收盘 >= 前均线 且 现价 < 当日均线)
             elif c_type == "MA_CROSS_BELOW":
                 period = cond.ma_period or 20
                 ma_key = f"ma{period}"
+                prev_ma_key = f"prev_ma{period}"
                 ma_val = indicators.get(ma_key)
-                if ma_val and ma_val > 0 and current_price < ma_val:
+                prev_ma_val = indicators.get(prev_ma_key) or ma_val
+                prev_close = indicators.get("prev_close")
+                was_above_or_on = (prev_close is None or prev_ma_val is None or float(prev_close) >= float(prev_ma_val) * 0.998)
+                if ma_val and ma_val > 0 and current_price < float(ma_val) and was_above_or_on:
                     is_hit = True
                     alert_type = "MA"
                     title = f"⚠️ [均线跌破] {cond.name} ({cond.symbol}) 跌破 {period}日生命线"
-                    reason = f"现价 ¥{current_price:.2f} 跌破关键 {period}日均线 (MA{period}: ¥{ma_val:.2f})"
+                    reason = f"现价 ¥{current_price:.2f} 有效向下跌破 {period}日均线 (MA{period}: ¥{ma_val:.2f}，前收 ¥{prev_close or current_price:.2f})"
 
-            # 5. MA Breakout (突破均线)
+            # 5. MA Breakout (突破均线 — 严格穿越判定: 前收盘 <= 前均线 且 现价 > 当日均线)
             elif c_type == "MA_CROSS_ABOVE":
                 period = cond.ma_period or 20
                 ma_key = f"ma{period}"
+                prev_ma_key = f"prev_ma{period}"
                 ma_val = indicators.get(ma_key)
-                if ma_val and ma_val > 0 and current_price > ma_val:
+                prev_ma_val = indicators.get(prev_ma_key) or ma_val
+                prev_close = indicators.get("prev_close")
+                was_below_or_on = (prev_close is None or prev_ma_val is None or float(prev_close) <= float(prev_ma_val) * 1.002)
+                if ma_val and ma_val > 0 and current_price > float(ma_val) and was_below_or_on:
                     is_hit = True
                     alert_type = "MA"
                     title = f"🚀 [均线突破] {cond.name} ({cond.symbol}) 强势突破 {period}日均线"
-                    reason = f"现价 ¥{current_price:.2f} 站上 {period}日均线关键位 (MA{period}: ¥{ma_val:.2f})"
+                    reason = f"现价 ¥{current_price:.2f} 向上突破 {period}日均线关键位 (MA{period}: ¥{ma_val:.2f}，前收 ¥{prev_close or current_price:.2f})"
 
-            # 6. MACD Death Cross (MACD 死叉)
+            # 6. MACD Death Cross (MACD 死叉 — 严格穿越判定: 前日 DIF >= DEA 且 今日 DIF < DEA)
             elif c_type == "MACD_DEATH_CROSS":
                 dif = indicators.get("macd_dif")
                 dea = indicators.get("macd_dea")
-                macd_status = indicators.get("macd_status", "")
-                if (dif is not None and dea is not None and dif < dea) or "死叉" in macd_status:
+                prev_dif = indicators.get("prev_macd_dif")
+                prev_dea = indicators.get("prev_macd_dea")
+                crossed_down = (
+                    dif is not None and dea is not None
+                    and prev_dif is not None and prev_dea is not None
+                    and float(prev_dif) >= float(prev_dea)
+                    and float(dif) < float(dea)
+                )
+                if crossed_down:
                     is_hit = True
                     alert_type = "MACD"
                     title = f"📉 [MACD死叉] {cond.name} ({cond.symbol}) 出现日线死叉信号"
-                    reason = f"日线 MACD 指标形成死叉 (DIF: {dif} < DEA: {dea})，多头动能显著减弱"
+                    reason = f"日线 MACD 指标新形成死叉 (DIF: {dif} 下穿 DEA: {dea})，多头动能显著减弱"
 
-            # 7. MACD Golden Cross (MACD 金叉)
+            # 7. MACD Golden Cross (MACD 金叉 — 严格穿越判定: 前日 DIF <= DEA 且 今日 DIF > DEA)
             elif c_type == "MACD_GOLDEN_CROSS":
                 dif = indicators.get("macd_dif")
                 dea = indicators.get("macd_dea")
-                macd_status = indicators.get("macd_status", "")
-                if (dif is not None and dea is not None and dif > dea) or "金叉" in macd_status:
+                prev_dif = indicators.get("prev_macd_dif")
+                prev_dea = indicators.get("prev_macd_dea")
+                crossed_up = (
+                    dif is not None and dea is not None
+                    and prev_dif is not None and prev_dea is not None
+                    and float(prev_dif) <= float(prev_dea)
+                    and float(dif) > float(dea)
+                )
+                if crossed_up:
                     is_hit = True
                     alert_type = "MACD"
                     title = f"📈 [MACD金叉] {cond.name} ({cond.symbol}) 出现日线金叉信号"
-                    reason = f"日线 MACD 指标金叉 (DIF: {dif} > DEA: {dea})，动能转强"
+                    reason = f"日线 MACD 指标新形成金叉 (DIF: {dif} 上穿 DEA: {dea})，动能转强"
 
             # 8. Trailing Stop (移动止损)
             elif c_type == "TRAILING_STOP":
@@ -511,60 +560,166 @@ class ConditionEngine:
         return triggered_alerts
 
     @classmethod
+    def auto_create_defensive_conditions_on_buy(
+        cls,
+        db: Session,
+        symbol: str,
+        name: str,
+        buy_price: float,
+    ) -> List[PositionCondition]:
+        """
+        Phase 3 Auto-Defense on Buy:
+        When a user records a BUY trade synced to position, automatically create:
+          1. ATR(14)-based hard STOP_LOSS (INTRADAY) if no active stop-loss exists
+          2. MA20 MA_CROSS_BELOW (LATE_SESSION 14:45 confirmation) if no active MA rule exists
+        """
+        sym = MarketDataService.format_symbol(symbol)
+        if not buy_price or buy_price <= 0:
+            return []
+
+        existing_active = (
+            db.query(PositionCondition)
+            .filter(
+                PositionCondition.symbol == sym,
+                PositionCondition.is_active == True,
+                PositionCondition.is_triggered == False,
+            )
+            .all()
+        )
+        existing_types = {(c.condition_type or "").upper() for c in existing_active}
+
+        is_etf = sym.startswith(("51", "159", "56", "58", "15", "16", "501"))
+        digits = 3 if is_etf else 2
+        atr14 = 0.0
+        ma20 = 0.0
+        try:
+            ind = MarketDataService.get_stock_indicators_summary(sym, name, db=db)
+            if ind and not ind.get("error"):
+                atr14 = float(ind.get("atr14") or 0.0)
+                ma20 = float(ind.get("ma20") or 0.0)
+        except Exception as e:
+            logger.debug(f"ATR lookup skipped for auto-defense on {sym}: {e}")
+
+        created: List[PositionCondition] = []
+        if not (existing_types & {"STOP_LOSS", "STOP_LOSS_PRICE"}):
+            if atr14 > 0:
+                raw_sl = buy_price - 2.0 * atr14
+                sl_price = round(max(buy_price * 0.93, min(buy_price * 0.975, raw_sl)), digits)
+                sl_note = f"建仓自动布防：2×ATR14(¥{atr14:.2f}) 波动率硬止损，严防深套"
+            else:
+                sl_price = round(buy_price * 0.95, digits)
+                sl_note = "建仓自动布防：跌破建仓成本 5% 硬止损底线"
+
+            sl_cond = PositionCondition(
+                symbol=sym,
+                name=name or sym,
+                condition_type="STOP_LOSS",
+                condition_label=f"🛑 自动ATR硬止损 (¥{sl_price:.2f})",
+                target_value=sl_price,
+                highest_price=round(buy_price, digits),
+                trigger_mode="INTRADAY",
+                notify_wechat=True,
+                notify_popup=True,
+                is_active=True,
+                is_triggered=False,
+                strategy_note=sl_note,
+            )
+            db.add(sl_cond)
+            created.append(sl_cond)
+
+        if "MA_CROSS_BELOW" not in existing_types:
+            ma_desc = f" (当前MA20: ¥{ma20:.2f})" if ma20 > 0 else ""
+            ma_cond = PositionCondition(
+                symbol=sym,
+                name=name or sym,
+                condition_type="MA_CROSS_BELOW",
+                condition_label="🛡️ 自动MA20生命线防守 (尾盘14:45确认)",
+                ma_period=20,
+                highest_price=round(buy_price, digits),
+                trigger_mode="LATE_SESSION",
+                notify_wechat=True,
+                notify_popup=True,
+                is_active=True,
+                is_triggered=False,
+                strategy_note=f"建仓自动布防：14:45尾盘确认有效跌破MA20生命线{ma_desc}离场，过滤盘中毛刺",
+            )
+            db.add(ma_cond)
+            created.append(ma_cond)
+
+        return created
+
+    @classmethod
     def suggest_conditions_for_stock(
         cls, symbol: str, cost_price: Optional[float] = None, db: Optional[Session] = None
     ) -> Dict[str, Any]:
         """
         Smart Quant & Technical AI Condition Suggestion for any held stock.
-        Calculates optimal Stop-Loss, Take-Profit, MA, and MACD conditions based on
-        real-time Support/Resistance, MA20, and ATR volatility.
+        Calculates optimal Stop-Loss, Take-Profit, MA, and Trailing Stop conditions based on
+        authentic ATR(14) volatility, Support/Resistance, and MA20.
         """
         symbol = MarketDataService.format_symbol(symbol)
         name = MarketDataService.get_stock_name(symbol)
         indicators = MarketDataService.get_stock_indicators_summary(symbol, name, db=db)
 
-        current_price = indicators.get("current_price", 0.0)
-        support_price = indicators.get("support_price", 0.0)
-        resistance_price = indicators.get("resistance_price", 0.0)
-        ma5 = indicators.get("ma5", 0.0)
-        ma10 = indicators.get("ma10", 0.0)
-        ma20 = indicators.get("ma20", 0.0)
-        ma60 = indicators.get("ma60", 0.0)
+        current_price = float(indicators.get("current_price") or 0.0)
+        support_price = float(indicators.get("support_price") or 0.0)
+        resistance_price = float(indicators.get("resistance_price") or 0.0)
+        atr14 = float(indicators.get("atr14") or 0.0)
+        atr_pct = float(indicators.get("atr_pct") or 0.0)
+        ma5 = float(indicators.get("ma5") or 0.0)
+        ma10 = float(indicators.get("ma10") or 0.0)
+        ma20 = float(indicators.get("ma20") or 0.0)
 
         # Baseline cost reference
         ref_cost = cost_price if (cost_price and cost_price > 0) else current_price
 
-        # 1. Smart Stop-Loss Price
-        if support_price > 0 and support_price < current_price:
+        # 1. Authentic ATR(14) Smart Stop-Loss Price
+        if atr14 > 0 and current_price > 0:
+            atr_sl = current_price - 2.0 * atr14
+            if support_price > 0 and support_price < current_price:
+                candidate_sl = max(min(atr_sl, support_price * 0.99), current_price * 0.92)
+                stop_loss_note = f"2×ATR14(¥{atr14:.2f}, {atr_pct:.1f}%) 结合强支撑位 ¥{support_price:.2f} 动态止损"
+            else:
+                candidate_sl = max(min(atr_sl, current_price * 0.975), current_price * 0.92)
+                stop_loss_note = f"基于 2×ATR14(¥{atr14:.2f}, 日均波幅{atr_pct:.1f}%) 波动率自适应止损"
+            suggested_stop_loss = round(candidate_sl, 2)
+        elif support_price > 0 and support_price < current_price:
             suggested_stop_loss = round(support_price * 0.985, 2)
             stop_loss_note = f"跌破近期强支撑位 ¥{support_price:.2f} 纪律止损"
         elif ref_cost > 0:
             suggested_stop_loss = round(min(current_price * 0.95, ref_cost * 0.95), 2)
-            stop_loss_note = f"跌破成本/现价 5% 触发硬止损防守"
+            stop_loss_note = "跌破成本/现价 5% 触发硬止损防守"
         else:
             suggested_stop_loss = round(current_price * 0.95, 2)
-            stop_loss_note = f"较现价下浮 5% 设防守止损"
+            stop_loss_note = "较现价下浮 5% 设防守止损"
 
-        # 2. Smart Take-Profit Price
-        if resistance_price > 0 and resistance_price > current_price:
+        # 2. ATR / Resistance Smart Take-Profit Price
+        if atr14 > 0 and current_price > 0:
+            atr_tp = round(current_price + 3.5 * atr14, 2)
+            if resistance_price > current_price * 1.04:
+                suggested_target_profit = round(min(atr_tp, resistance_price * 0.995), 2)
+                target_profit_note = f"逼近上方阻力位 ¥{resistance_price:.2f} / 3.5×ATR 目标止盈"
+            else:
+                suggested_target_profit = atr_tp
+                target_profit_note = f"基于 3.5×ATR14 盈亏比目标位 (¥{atr_tp:.2f}) 分批止盈"
+        elif resistance_price > 0 and resistance_price > current_price:
             suggested_target_profit = round(resistance_price * 0.995, 2)
             target_profit_note = f"逼近上方强阻力位 ¥{resistance_price:.2f} 止盈离场"
-        elif ref_cost > 0:
-            suggested_target_profit = round(max(current_price * 1.10, ref_cost * 1.10), 2)
-            target_profit_note = f"预期波段收益 10% 分批止盈"
         else:
-            suggested_target_profit = round(current_price * 1.10, 2)
-            target_profit_note = f"预期波段收益 10% 目标止盈"
+            suggested_target_profit = round(max(current_price, ref_cost) * 1.12, 2)
+            target_profit_note = "预期波段收益 12% 分批止盈"
 
-        # 3. Dynamic MA period
+        # 3. Dynamic MA period & ATR-based Chandelier Trailing Stop %
         ma_period = 20
         ma_val = ma20 if ma20 > 0 else (ma10 if ma10 > 0 else ma5)
         ma_note_str = f"尾盘14:45确认有效跌破 MA{ma_period} 生命线 (¥{ma_val:.2f}) 纪律离场，防盘中假摔洗盘"
+        trail_pct = round(max(4.5, min(9.0, 2.5 * atr_pct)), 1) if atr_pct > 0 else 6.0
+        trail_note_str = f"吊灯移动止盈：自持仓最高点回撤 {trail_pct:.1f}% (≈2.5×ATR) 动态锁定利润"
 
         suggested_list = [
             {
                 "condition_type": "STOP_LOSS",
-                "condition_label": f"🛑 硬止损防线 (¥{suggested_stop_loss:.2f})",
+                "condition_label": f"🛑 ATR波动率硬止损 (¥{suggested_stop_loss:.2f})",
                 "target_value": suggested_stop_loss,
                 "trigger_mode": "INTRADAY",
                 "strategy_note": stop_loss_note,
@@ -591,10 +746,10 @@ class ConditionEngine:
             },
             {
                 "condition_type": "TRAILING_STOP",
-                "condition_label": "🧭 最高点回撤 6% 移动止盈",
-                "trail_percent": 6.0,
+                "condition_label": f"🧭 吊灯移动止盈 (回撤 {trail_pct:.1f}%)",
+                "trail_percent": trail_pct,
                 "trigger_mode": "INTRADAY",
-                "strategy_note": "自持仓期间最高点回撤 6% 动态锁定利润",
+                "strategy_note": trail_note_str,
                 "notify_wechat": True,
                 "notify_popup": True,
             },
@@ -605,6 +760,8 @@ class ConditionEngine:
             "name": name,
             "current_price": current_price,
             "cost_price": ref_cost,
+            "atr14": atr14,
+            "atr_pct": atr_pct,
             "support_price": support_price,
             "resistance_price": resistance_price,
             "suggested_stop_loss": suggested_stop_loss,
@@ -614,8 +771,8 @@ class ConditionEngine:
             "suggested_ma_period": ma_period,
             "ma_value": ma_val,
             "ma_note": ma_note_str,
-            "suggested_trailing_stop": 6.0,
-            "trailing_stop_note": "自持仓期间最高点回撤 6% 移动止盈",
+            "suggested_trailing_stop": trail_pct,
+            "trailing_stop_note": trail_note_str,
             "macd_status": indicators.get("macd_status", "观望"),
             "suggested_conditions": suggested_list,
         }

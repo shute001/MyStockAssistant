@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from database import init_db, SessionLocal, Stock, Position, Watchlist, LLMConfig, TradeRecord, AgentMemory, bj_now
 from config import settings
-from routers import stocks, importer, ai, config, trades, account, backtest
+from routers import stocks, importer, ai, config, trades, account, backtest, etf_dca, paper_center
 from services.scheduler import start_scheduler
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -34,6 +34,8 @@ app.include_router(config.router, prefix=settings.API_V1_STR)
 app.include_router(trades.router, prefix=settings.API_V1_STR)
 app.include_router(account.router, prefix=settings.API_V1_STR)
 app.include_router(backtest.router, prefix=settings.API_V1_STR)
+app.include_router(etf_dca.router, prefix=settings.API_V1_STR)
+app.include_router(paper_center.router, prefix=settings.API_V1_STR)
 
 def seed_demo_data():
     """Seed initial sample stocks, trade records, and LLM provider for zero-config quickstart"""

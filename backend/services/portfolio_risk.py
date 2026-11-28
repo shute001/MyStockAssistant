@@ -316,3 +316,125 @@ class PortfolioRiskService:
             "high_corr_pairs": high_corr_pairs,
             "warnings": warnings,
         }
+
+
+class PositionSizingCalculator:
+    """
+    Deterministic Risk-Budgeted Position Sizing & Macro Exposure Gate (Phase 2).
+    Replaces LLM mental arithmetic with exact ATR-based stop-loss and A-share board-lot math:
+      - Macro Total Position Cap: <40 -> 40%, 40~65 -> 70%, >65 -> 85%
+      - Single-Trade Risk Budget: 1.2% of Total Assets (0.8% in RISK_OFF)
+      - Board Lot Rounding: 200 shares for STAR (688/689), 100 shares for others
+    """
+
+    @staticmethod
+    def get_macro_position_gate(macro_score: int = 50, macro_regime: str = "NEUTRAL") -> Dict[str, Any]:
+        regime_u = (macro_regime or "NEUTRAL").upper()
+        if regime_u == "RISK_OFF" or macro_score < 40:
+            return {
+                "regime": "RISK_OFF",
+                "max_total_position_pct": 40.0,
+                "risk_per_trade_pct": 0.8,
+                "max_single_stock_pct": 18.0,
+                "guidance": "宏观防御期：总仓位硬上限 40%，单笔最大风险降至总资产 0.8%",
+            }
+        if regime_u == "RISK_ON" or macro_score > 65:
+            return {
+                "regime": "RISK_ON",
+                "max_total_position_pct": 85.0,
+                "risk_per_trade_pct": 1.2,
+                "max_single_stock_pct": 25.0,
+                "guidance": "宏观偏暖期：总仓位硬上限 85%，单笔最大风险控制在总资产 1.2%",
+            }
+        return {
+            "regime": "NEUTRAL",
+            "max_total_position_pct": 70.0,
+            "risk_per_trade_pct": 1.2,
+            "max_single_stock_pct": 25.0,
+            "guidance": "宏观震荡期：总仓位硬上限 70%，单笔最大风险控制在总资产 1.2%",
+        }
+
+    @classmethod
+    def calculate_order_plan(
+        cls,
+        symbol: str,
+        entry_price: float,
+        atr14: float = 0.0,
+        total_assets: float = 200000.0,
+        available_cash: float = 50000.0,
+        current_position_ratio_pct: float = 0.0,
+        macro_score: int = 50,
+        macro_regime: str = "NEUTRAL",
+        custom_stop_price: Optional[float] = None,
+        is_etf: bool = False,
+        risk_pct_override: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Compute exact ATR stop-loss price, risk-budgeted share count, and budget amount."""
+        gate = cls.get_macro_position_gate(macro_score, macro_regime)
+        max_pos_pct = gate["max_total_position_pct"]
+        risk_pct = float(risk_pct_override) if risk_pct_override is not None else gate["risk_per_trade_pct"]
+        max_single_pct = 35.0 if is_etf else gate["max_single_stock_pct"]
+
+        entry_p = max(float(entry_price or 0.0), 0.01)
+        eff_atr = float(atr14) if (atr14 and atr14 > 0) else (entry_p * 0.025)
+        atr_stop = round(entry_p - 2.0 * eff_atr, 3 if is_etf else 2)
+
+        # Clamp stop distance to [2.5%, 8.0%] of entry price
+        min_stop = round(entry_p * 0.92, 3 if is_etf else 2)
+        max_stop = round(entry_p * 0.975, 3 if is_etf else 2)
+        if custom_stop_price and 0 < float(custom_stop_price) < entry_p:
+            stop_p = max(min_stop, min(max_stop, round(float(custom_stop_price), 3 if is_etf else 2)))
+        else:
+            stop_p = max(min_stop, min(max_stop, atr_stop))
+
+        risk_per_share = max(entry_p - stop_p, entry_p * 0.025)
+        stop_loss_pct = round(((stop_p - entry_p) / entry_p) * 100.0, 2)
+
+        eff_assets = max(float(total_assets or 0.0), 10000.0)
+        eff_cash = max(float(available_cash or 0.0), 0.0)
+        risk_budget_rmb = round(eff_assets * (risk_pct / 100.0), 2)
+
+        # Remaining macro headroom in RMB
+        headroom_pct = max(0.0, max_pos_pct - float(current_position_ratio_pct or 0.0))
+        macro_headroom_rmb = eff_assets * (headroom_pct / 100.0)
+        single_cap_rmb = eff_assets * (max_single_pct / 100.0)
+        risk_implied_budget_rmb = (risk_budget_rmb / risk_per_share) * entry_p
+
+        allowed_budget_rmb = min(
+            risk_implied_budget_rmb,
+            single_cap_rmb,
+            macro_headroom_rmb,
+            eff_cash * 0.95,
+        )
+
+        min_lot = 200 if str(symbol).startswith(("688", "689")) else 100
+        if allowed_budget_rmb < entry_p * min_lot:
+            suggested_shares = 0
+        else:
+            suggested_shares = int(allowed_budget_rmb / entry_p // 100) * 100
+            if suggested_shares < min_lot:
+                suggested_shares = 0
+
+        suggested_amount = round(suggested_shares * entry_p, 2)
+        actual_max_loss = round(suggested_shares * risk_per_share, 2)
+
+        if headroom_pct <= 1.0:
+            cap_note = f"当前总仓位({current_position_ratio_pct:.1f}%)已触及宏观上限({max_pos_pct:.0f}%)，建议仅观察或调仓置换"
+        elif suggested_shares == 0:
+            cap_note = f"可用资金/仓位空间不足以购买1手({min_lot}股)，建议暂观望"
+        else:
+            cap_note = f"按单笔风险 {risk_pct:.1f}% (¥{risk_budget_rmb:,.0f}) 以损定量测算"
+
+        return {
+            "entry_price": round(entry_p, 3 if is_etf else 2),
+            "stop_loss_price": stop_p,
+            "stop_loss_pct": stop_loss_pct,
+            "atr14": round(eff_atr, 3),
+            "risk_budget_rmb": risk_budget_rmb,
+            "risk_per_trade_pct": risk_pct,
+            "macro_max_position_pct": max_pos_pct,
+            "suggested_shares": suggested_shares,
+            "suggested_amount_rmb": suggested_amount,
+            "expected_max_loss_rmb": actual_max_loss,
+            "sizing_note": cap_note,
+        }

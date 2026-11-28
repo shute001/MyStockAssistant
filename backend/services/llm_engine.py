@@ -127,6 +127,20 @@ class MultiLLMEngine:
         }
 
 
+    @staticmethod
+    def _format_blackboard_block(blackboard_context: str = "") -> str:
+        """Format optional cross-module Shared Context Blackboard section with backward compatibility."""
+        text = (blackboard_context or "").strip()
+        if not text:
+            return ""
+        return (
+            "## 🔗 全系统共享态势黑板 (跨 Agent 实时协同上下文)\n"
+            f"{text}\n\n"
+            "> **跨模块协同一致性要求**：请结合上述共享态势黑板，主动核对四账本模拟盘持仓与槽位、跨账本风控预警以及当前生效/熔断战法权重，确保本次给出的判断、仓位与风控建议与系统全局保持一致，避免与已有模拟盘持仓或风控预警产生自相矛盾的指令。\n\n"
+            "---\n\n"
+        )
+
+
     @classmethod
 
 
@@ -148,7 +162,10 @@ class MultiLLMEngine:
         macro_context: Optional[Dict[str, Any]] = None,
 
 
-        stock_news_str: Optional[str] = None
+        stock_news_str: Optional[str] = None,
+
+
+        blackboard_context: str = ""
 
 
     ) -> str:
@@ -158,6 +175,9 @@ class MultiLLMEngine:
 
 
         macro_block = MarketDataService.format_macro_prompt_block(macro_context) if macro_context else ""
+
+
+        blackboard_block = cls._format_blackboard_block(blackboard_context)
 
 
         
@@ -196,7 +216,7 @@ class MultiLLMEngine:
 ---
 
 
-## 📌 【{name} ({symbol})】专属权威财经报道与重大公告（东方财富 / 证券时报 / 财联社电报）：
+{blackboard_block}## 📌 【{name} ({symbol})】专属权威财经报道与重大公告（东方财富 / 证券时报 / 财联社电报）：
 
 
 {stock_news_str}
@@ -355,7 +375,10 @@ class MultiLLMEngine:
         summary_info: Optional[Dict[str, Any]] = None,
 
 
-        account_fund_info: Optional[Dict[str, Any]] = None
+        account_fund_info: Optional[Dict[str, Any]] = None,
+
+
+        blackboard_context: str = ""
 
 
     ) -> str:
@@ -368,6 +391,9 @@ class MultiLLMEngine:
 
 
         macro_block = MarketDataService.format_macro_prompt_block(macro_context) if macro_context else ""
+
+
+        blackboard_block = cls._format_blackboard_block(blackboard_context)
 
 
         
@@ -529,7 +555,7 @@ class MultiLLMEngine:
 ---
 
 
-{timing_block}
+{blackboard_block}{timing_block}
 
 
 ---
@@ -673,7 +699,10 @@ class MultiLLMEngine:
         scope_label: str = "全仓与自选",
 
 
-        macro_context: Optional[Dict[str, Any]] = None
+        macro_context: Optional[Dict[str, Any]] = None,
+
+
+        blackboard_context: str = ""
 
 
     ) -> str:
@@ -683,6 +712,9 @@ class MultiLLMEngine:
 
 
         macro_block = MarketDataService.format_macro_prompt_block(macro_context) if macro_context else ""
+
+
+        blackboard_block = cls._format_blackboard_block(blackboard_context)
 
 
         # Case 1: Pure Holding Positions Diagnosis
@@ -706,7 +738,7 @@ class MultiLLMEngine:
 ---
 
 
-## 📌 用户当前真实在手持仓清单 (共 {len(portfolio_data)} 只在手标的，含持股量、成本、市价、盈亏与日/周/月技术指标，请逐一逐项深度诊断，绝不漏诊)：
+{blackboard_block}## 📌 用户当前真实在手持仓清单 (共 {len(portfolio_data)} 只在手标的，含持股量、成本、市价、盈亏与日/周/月技术指标，请逐一逐项深度诊断，绝不漏诊)：
 
 
 {json.dumps(portfolio_data, ensure_ascii=False, indent=2)}
@@ -820,7 +852,7 @@ class MultiLLMEngine:
 ---
 
 
-## 📌 【{scope_label}】监控标的清单 (共 {len(watchlist_data)} 只，含日/周/月多周期量化技术指标与持仓状态)：
+{blackboard_block}## 📌 【{scope_label}】监控标的清单 (共 {len(watchlist_data)} 只，含日/周/月多周期量化技术指标与持仓状态)：
 
 
 {json.dumps(watchlist_data, ensure_ascii=False, indent=2)}
@@ -970,7 +1002,7 @@ class MultiLLMEngine:
 ---
 
 
-## 📌 一、 用户真实在手持仓清单 (共 {len(portfolio_data)} 只，含持股量、成本与盈亏)：
+{blackboard_block}## 📌 一、 用户真实在手持仓清单 (共 {len(portfolio_data)} 只，含持股量、成本与盈亏)：
 
 
 {json.dumps(portfolio_data, ensure_ascii=False, indent=2)}
@@ -1051,7 +1083,10 @@ class MultiLLMEngine:
         account_fund_info: Optional[Dict[str, Any]] = None,
 
 
-        scope: Optional[str] = "ALL"
+        scope: Optional[str] = "ALL",
+
+
+        blackboard_context: str = ""
 
 
     ) -> str:
@@ -1061,6 +1096,9 @@ class MultiLLMEngine:
 
 
         macro_block = MarketDataService.format_macro_prompt_block(macro_context) if macro_context else ""
+
+
+        blackboard_block = cls._format_blackboard_block(blackboard_context)
 
 
         capital_block = ""
@@ -1135,7 +1173,7 @@ class MultiLLMEngine:
 ---
 
 
-## 📌 必须严格遵循的顶级战法与选股铁律（Master Playbooks & Rules）：
+{blackboard_block}## 📌 必须严格遵循的顶级战法与选股铁律（Master Playbooks & Rules）：
 
 
 {user_rules_text}
@@ -1294,12 +1332,12 @@ class MultiLLMEngine:
 ---
 
 
-## 🛡️ 基本面估值锚（PE/PB/ROE/换手率/主力净流入）与公告排雷一票否决准则（必须严格执行）：
+## 🛡️ 基本面估值锚（PE/PB/ROE/股息率/换手率）与确定性量化信号遵从准则（必须严格执行）：
 1. **一票否决硬性排雷**：请逐一核查候选标的的 `fundamental_risk_flags` 与 `has_hard_risk_flag`！凡命中**股东大额减持、业绩预亏/下修、证监会立案调查、警示函、退市风险或大额解禁**的标的（非用户在手持仓），**一律一票否决，严禁推荐新开仓买入**！
-2. **分梯队估值与盈利门槛**：
-   - **中线波段 & 长线价值梯队**：严禁推选亏损股（`pe_ttm < 0` 或 `roe_pct < 0`）！优先推选 ROE 稳健（如 ROE ≥ 8%）、PE(TTM)/PB 合理或具备低估安全垫的龙头与核心 ETF，并在研报中明确列出其真实 `PE(TTM)`、`PB`、`ROE`、`总市值` 与 `换手率` 数据。
-   - **短线交易梯队**：必须结合 `turnover_rate_pct`（优选 3%~18% 良性活跃换手，警惕 >30% 死亡换手接盘）与 `main_net_inflow_wan`（主力资金净流入支撑），若为高估值题材标的须在风控栏明确提示估值弹性风险。
-3. **全市场活水与本地自选协同**：候选池中 `category` 标注为 `"🌐 全市场领涨活水 (...)"` 的标的是系统实时从全市场主力净流入与领涨主线中动态寻猎的源头活水龙头，若其技术面、基本面与宏观主线显著优于用户原有自选池，请积极优中选优推荐并注明【🌐全市场寻猎新标的】！
+2. **严格遵从代码预计算的量化策略信号与 ATR 以损定量仓位**：
+   - 每个候选标的已由后端确定性量化引擎预计算好 `quant_signal`（命中战法 `strategy_id`、量化分 `score`、RPS/VCP/趋势R²/股息率指标）与 `order_sizing_plan`（精确 `stop_loss_price`、`suggested_shares`、`suggested_amount_rmb`、`macro_max_position_pct`）。
+   - **铁律**：优先从 `quant_signal` 已命中且得分排名前列的标的中结合公告排雷严选最终 **3~5 只**；输出止损价、建议建仓股数与建议金额时，**必须直接采用 `order_sizing_plan` 算好的精确数字，严禁自行口算或篡改股数与硬止损位**！若 `suggested_shares == 0`（如触发宏观总仓位上限），须明确注明“仓位已达宏观上限，仅作观察或换仓备选”。
+3. **聚焦 14:40 尾盘 / 波段与 ETF 配置节奏**：严禁推荐盘中情绪追高打板票，所有股票买点均须强调在 **14:40~14:57 尾盘确认形态有效后执行**，规避 A 股 T+1 日内被套风险。
 
 ## 📌 候选标的池全维量化行情、估值基本面与指标数据 (已标注 asset_type、valuation_and_fundamentals、fundamental_risk_flags、weekly_context 与 monthly_context)：
 
@@ -2282,7 +2320,12 @@ class MultiLLMEngine:
         model = config["model"]
 
 
+        strategy_id = str(backtest_data.get("strategy_id") or "")
         strategy_name = backtest_data.get("strategy_name", "量化选股战法")
+        is_dca = strategy_id.endswith("_DCA") or bool(backtest_data.get("dca_stats")) or bool(backtest_data.get("comparison_results"))
+
+        if is_dca:
+            return await cls._optimize_dca_backtest_strategy(db, backtest_data)
 
 
         test_days = backtest_data.get("test_days", 500)
@@ -2691,6 +2734,412 @@ class MultiLLMEngine:
 
 
         }
+
+    @classmethod
+    async def _optimize_dca_backtest_strategy(cls, db: Session, backtest_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Dedicated AI Optimizer for Long-Term ETF DCA Strategies with closed-loop backtest verification & non-regression guardrail."""
+        from services.backtest_engine import BacktestEngine
+
+        config = cls.get_active_config(db)
+        api_key = config["api_key"]
+        base_url = config["base_url"].rstrip("/")
+        model = config["model"]
+
+        dca_ids = [
+            "ETF_WEEKLY_INFLECTION_DCA",
+            "ETF_VALUE_PYRAMID_DCA",
+            "ETF_MA250_VALUE_DCA",
+        ]
+
+        strategy_id = str(backtest_data.get("strategy_id") or "ETF_WEEKLY_INFLECTION_DCA")
+        strategy_name = backtest_data.get("strategy_name", "长线ETF定投战法")
+        test_days = int(backtest_data.get("test_days") or 750)
+        total_return = float(backtest_data.get("total_return_pct") or 0.0)
+        cagr = float(backtest_data.get("cagr") or 0.0)
+        benchmark_return = float(backtest_data.get("benchmark_return_pct") or 0.0)
+        excess = float(backtest_data.get("excess_return_pct") or 0.0)
+        max_drawdown = float(backtest_data.get("max_drawdown") or 0.0)
+        sharpe = float(backtest_data.get("sharpe_ratio") or 0.0)
+        win_rate = float(backtest_data.get("win_rate") or 0.0)
+        dca_stats = backtest_data.get("dca_stats") or {}
+        comparison_results = backtest_data.get("comparison_results") or []
+        per_strategy_params = backtest_data.get("per_strategy_params") or {}
+        curr = backtest_data.get("current_params") or {}
+
+        best_sid = strategy_id
+        if comparison_results:
+            best_c = max(comparison_results, key=lambda x: float(x.get("composite_score") or 0.0))
+            best_sid = best_c.get("strategy_id") or strategy_id
+
+        target_sid = strategy_id if strategy_id in dca_ids else (best_sid if best_sid in dca_ids else "ETF_WEEKLY_INFLECTION_DCA")
+
+        def _normalize_dca_params(raw_p: Dict[str, Any], sid: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
+            merged = {**fallback, **(raw_p or {})}
+            interval = max(1, min(30, int(merged.get("dca_interval_days") or fallback.get("dca_interval_days", 10))))
+            wd_raw = merged.get("dca_weekday")
+            weekday = int(wd_raw) if wd_raw is not None else int(fallback.get("dca_weekday", -1))
+            if weekday < -1 or weekday > 4:
+                weekday = -1
+            if sid == "ETF_WEEKLY_INFLECTION_DCA":
+                # Weekly inflection is event-driven; do not restrict to a single weekday
+                weekday = -1
+            tranches = max(2, min(200, int(merged.get("base_tranches") or fallback.get("base_tranches", 8))))
+            per_amt = round(max(0.0, float(merged.get("per_installment_amount") if merged.get("per_installment_amount") is not None else fallback.get("per_installment_amount", 0.0))), 2)
+            max_pct = round(max(20.0, min(85.0, float(merged.get("max_entry_pct") or fallback.get("max_entry_pct", 55.0)))), 1)
+            tp1 = round(max(0.08, min(0.45, float(merged.get("tp1_pct") or fallback.get("tp1_pct", 0.18)))), 2)
+            tp2 = round(max(tp1 + 0.06, min(0.75, float(merged.get("tp2_pct") or fallback.get("tp2_pct", 0.32)))), 2)
+            tail_dd = round(max(0.05, min(0.25, float(merged.get("tail_drawdown_pct") or fallback.get("tail_drawdown_pct", 0.12)))), 2)
+            max_pos = max(1, min(8, int(merged.get("max_positions") or fallback.get("max_positions", 3))))
+            return {
+                "dca_interval_days": interval,
+                "dca_weekday": weekday,
+                "base_tranches": tranches,
+                "per_installment_amount": per_amt,
+                "max_entry_pct": max_pct,
+                "tp1_pct": tp1,
+                "tp2_pct": tp2,
+                "tail_drawdown_pct": tail_dd,
+                "max_positions": max_pos,
+            }
+
+        strat_default = {
+            "dca_weekday": -1,
+            **BacktestEngine.PRESET_STRATEGIES[target_sid]["default_params"],
+        }
+        raw_base = per_strategy_params.get(target_sid) if isinstance(per_strategy_params.get(target_sid), dict) else curr
+        base_params = _normalize_dca_params(raw_base or {}, target_sid, strat_default)
+
+        curr_interval = base_params["dca_interval_days"]
+        curr_weekday = base_params["dca_weekday"]
+        curr_tranches = base_params["base_tranches"]
+        curr_max_pct = base_params["max_entry_pct"]
+        curr_tp1 = base_params["tp1_pct"]
+        curr_tp2 = base_params["tp2_pct"]
+        curr_tail_dd = base_params["tail_drawdown_pct"]
+        curr_max_pos = base_params["max_positions"]
+
+        freq_labels = {1: "每日定投", 3: "每3交易日", 5: "每周定投", 10: "双周定投", 20: "每月定投"}
+        wd_labels = {-1: "不限星期", 0: "周一", 1: "周二", 2: "周三", 3: "周四", 4: "周五"}
+
+        comp_block = ""
+        if comparison_results:
+            comp_lines = [
+                f"- {c.get('strategy_name')} (`{c.get('strategy_id')}`): 收益 {c.get('total_return_pct'):+.2f}%, 年化 {c.get('annualized_return_pct'):+.2f}%, 最大回撤 {c.get('max_drawdown_pct'):.2f}%, 夏普 {c.get('sharpe_ratio'):.2f}, 定投 {c.get('total_dca_buys')}笔, 分批止盈 {c.get('partial_tp_count')}次"
+                for c in comparison_results
+            ]
+            comp_block = "\n【三种定投方案同台PK对比数据】\n" + "\n".join(comp_lines) + "\n"
+
+        prompt = f"""你是一位专注长线 ETF 资产配置与智能定投的量化首席策略师。
+请基于以下【{strategy_name} (`{target_sid}`)】的专享长线定投回测表现（全程不止损、历史分位金字塔加仓、上升通道三档分批止盈），对**定投频率/买入时间点、定投总份数、最高允许买入历史百分位、以及三档分批止盈参数**进行深度诊断和精准调优：
+
+【当前回测核心数据（近 {test_days} 个交易日）】
+- 累计收益: {total_return:+.2f}% (年化 {cagr:+.2f}%) | 同期基准: {benchmark_return:+.2f}% | 超额 Alpha: {excess:+.2f}%
+- 最大回撤: {max_drawdown:.2f}% | 夏普比率: {sharpe:.2f} | 结案胜率: {win_rate:.1f}%
+- 定投买入总笔数: {dca_stats.get('total_dca_buys', 0)} 笔 | 触发分批止盈: {dca_stats.get('partial_tp_count', 0)} 次
+{comp_block}
+【当前定投参数】
+- 定投频率 dca_interval_days: {curr_interval} ({freq_labels.get(curr_interval, f'每{curr_interval}交易日')})
+- 指定买入星期 dca_weekday: {curr_weekday} ({wd_labels.get(curr_weekday, '不限')})
+- 计划总定投份数 base_tranches: {curr_tranches} 份
+- 最高买入历史百分位 max_entry_pct: {curr_max_pct:.0f}%
+- 一档止盈 tp1_pct: {curr_tp1*100:.0f}% | 二档止盈 tp2_pct: {curr_tp2*100:.0f}% | 尾仓回撤止盈 tail_drawdown_pct: {curr_tail_dd*100:.0f}% | 最大并发ETF数 max_positions: {curr_max_pos}
+
+【严格调优纪律】
+1. 不得以降低收益为代价盲目收缩参数：若当前回撤已可控，切勿随意压低 `tp1_pct`/`tp2_pct`（过早止盈会截断主升浪并导致现金长期闲置）或过度压低 `max_entry_pct`。
+2. `ETF_WEEKLY_INFLECTION_DCA`（低位周线拐头）属于事件驱动信号，严禁强行限定 `dca_weekday`（必须保持 `-1`）。
+3. 仅针对目标策略 `{target_sid}` 给出参数建议；若当前参数已较优，允许微调或保持原值。
+
+请严格返回以下 JSON（模板数值仅回显当前参数，请按实际诊断调整，不要有任何多余文字）：
+{{
+  "recommended_strategy_id": "{target_sid}",
+  "diagnosis_summary": "80字以内核心诊断，指出当前买入时机/定投频率/份数/止盈的核心问题",
+  "key_flaws": ["瓶颈1", "瓶颈2"],
+  "recommended_params": {{
+    "dca_interval_days": {curr_interval},
+    "dca_weekday": {curr_weekday},
+    "base_tranches": {curr_tranches},
+    "max_entry_pct": {curr_max_pct},
+    "tp1_pct": {curr_tp1},
+    "tp2_pct": {curr_tp2},
+    "tail_drawdown_pct": {curr_tail_dd},
+    "max_positions": {curr_max_pos}
+  }},
+  "rationale": "120字以内解释为何推荐该参数组合（或为何维持当前参数）",
+  "expected_impact": {{
+    "win_rate": "预期胜率与定投均价变化",
+    "profit_loss_ratio": "预期分批止盈锁盈效果",
+    "max_drawdown": "预期最大回撤变化"
+  }},
+  "market_regime_advice": "一句话说明这套定投参数最适合的宽基/行业 ETF 与周期"
+}}"""
+
+        result_payload: Optional[Dict[str, Any]] = None
+        if api_key and "placeholder" not in api_key.lower() and not api_key.startswith("sk-demo"):
+            try:
+                import re
+                url = f"{base_url}/chat/completions"
+                headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+                payload = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                    "max_tokens": 900,
+                }
+                async with httpx.AsyncClient(timeout=35.0) as client:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        raw_txt = resp.json()["choices"][0]["message"]["content"].strip()
+                        m = re.search(r"\{[\s\S]*\}", raw_txt)
+                        if m:
+                            parsed = json.loads(m.group(0))
+                            rp = parsed.get("recommended_params") or {}
+                            if isinstance(rp, dict) and rp:
+                                parsed["status"] = "success"
+                                parsed["is_dca"] = True
+                                parsed["source"] = f"LLM ({model})"
+                                parsed["recommended_strategy_id"] = target_sid
+                                parsed["recommended_params"] = _normalize_dca_params(rp, target_sid, base_params)
+                                result_payload = parsed
+            except Exception as e:
+                logger.warning(f"DCA LLM optimizer fallback to quant heuristic: {e}")
+
+        if result_payload is None:
+            flaws = []
+            rec_interval = curr_interval
+            rec_weekday = curr_weekday
+            rec_tranches = curr_tranches
+            rec_max_pct = curr_max_pct
+            rec_tp1 = curr_tp1
+            rec_tp2 = curr_tp2
+            rec_tail_dd = curr_tail_dd
+
+            if max_drawdown > 18.0:
+                rec_max_pct = max(35.0, curr_max_pct - 8.0)
+                rec_tranches = min(60, curr_tranches + max(2, curr_tranches // 5))
+                flaws.append(f"最大回撤 {max_drawdown:.1f}% 偏高，建议适度压低历史分位门槛至 {rec_max_pct:.0f}% 并拆分为 {rec_tranches} 份。")
+            if int(dca_stats.get("total_dca_buys") or 0) < 10:
+                rec_interval = 5 if curr_interval >= 10 else 3
+                flaws.append(f"定投触发仅 {dca_stats.get('total_dca_buys', 0)} 笔，资金利用率偏低，建议加密至 {freq_labels.get(rec_interval, f'每{rec_interval}日')}。")
+            elif int(dca_stats.get("total_dca_buys") or 0) > 60:
+                rec_interval = 10 if curr_interval <= 5 else 20
+                flaws.append("定投频率过密导致过早打满子弹，建议放缓频率拉长底部吸筹周期。")
+            if int(dca_stats.get("partial_tp_count") or 0) == 0 and total_return < 10.0:
+                rec_tp1 = max(0.14, round(curr_tp1 - 0.02, 2))
+                rec_tp2 = max(0.26, round(curr_tp2 - 0.04, 2))
+                flaws.append(f"期间未触发分批止盈导致坐过山车，建议将一档/二档止盈微调至 +{rec_tp1*100:.0f}% / +{rec_tp2*100:.0f}% 及时落袋。")
+            if not flaws:
+                flaws.append("当前定投参数整体均衡，无需盲目收缩止盈或强行限定买入星期，保持原参数为基准参与闭环验证。")
+
+            heuristic_params = _normalize_dca_params({
+                "dca_interval_days": rec_interval,
+                "dca_weekday": rec_weekday,
+                "base_tranches": rec_tranches,
+                "max_entry_pct": rec_max_pct,
+                "tp1_pct": rec_tp1,
+                "tp2_pct": rec_tp2,
+                "tail_drawdown_pct": rec_tail_dd,
+                "max_positions": curr_max_pos,
+            }, target_sid, base_params)
+
+            h_int = heuristic_params["dca_interval_days"]
+            h_wd = heuristic_params["dca_weekday"]
+            h_freq_label = freq_labels.get(h_int, f"每{h_int}日")
+            h_wd_label = wd_labels.get(h_wd, "不限")
+            result_payload = {
+                "status": "success",
+                "is_dca": True,
+                "source": "QUANT_HEURISTIC",
+                "recommended_strategy_id": target_sid,
+                "diagnosis_summary": f"本次定投累计收益 {total_return:+.2f}%、最大回撤 {max_drawdown:.2f}%，结合策略特性生成候选参数进入闭环验证。",
+                "key_flaws": flaws,
+                "recommended_params": heuristic_params,
+                "rationale": f"保持 {h_freq_label}（{h_wd_label}）与 {heuristic_params['base_tranches']} 份配置，历史分位≤{heuristic_params['max_entry_pct']:.0f}%，配合 +{heuristic_params['tp1_pct']*100:.0f}%/+{heuristic_params['tp2_pct']*100:.0f}% 分批止盈兼顾收益与回撤。",
+                "expected_impact": {
+                    "win_rate": "维持合理摊薄均价与上升通道兑现胜率",
+                    "profit_loss_ratio": "避免过早截断主升浪，分批锁盈更平滑",
+                    "max_drawdown": f"预计最大回撤受控在 {max_drawdown:.1f}% 附近",
+                },
+                "market_regime_advice": "宽基与高弹性行业 ETF 建议以 3 年周期为基准，严格坚持低分位加码、高位停止定投分批止盈。",
+            }
+
+        # Closed-loop backtest verification & non-regression guardrail when target context is available
+        target_type = backtest_data.get("target_type")
+        symbol = backtest_data.get("symbol")
+        pool_type = backtest_data.get("pool_type")
+        start_date = backtest_data.get("start_date")
+        end_date = backtest_data.get("end_date")
+        initial_capital = float(backtest_data.get("initial_capital") or 100000.0)
+        slippage_rate = float(backtest_data.get("slippage_rate") if backtest_data.get("slippage_rate") is not None else BacktestEngine.DEFAULT_SLIPPAGE_RATE)
+        commission_rate = float(backtest_data.get("commission_rate") if backtest_data.get("commission_rate") is not None else BacktestEngine.DEFAULT_COMMISSION_RATE)
+        stamp_duty_rate = float(backtest_data.get("stamp_duty_rate") if backtest_data.get("stamp_duty_rate") is not None else BacktestEngine.DEFAULT_STAMP_DUTY_RATE)
+
+        final_params = _normalize_dca_params(result_payload.get("recommended_params") or {}, target_sid, base_params)
+
+        def _dca_comp_score(res_obj: Dict[str, Any]) -> float:
+            return round(
+                float(res_obj.get("total_return_pct") or 0.0)
+                - 0.8 * float(res_obj.get("max_drawdown_pct") or 0.0)
+                + 8.0 * float(res_obj.get("sharpe_ratio") or 0.0),
+                2,
+            )
+
+        def _extract_verified_snapshot(res_obj: Dict[str, Any]) -> Dict[str, Any]:
+            ds = res_obj.get("dca_stats") or {}
+            return {
+                "total_return_pct": float(res_obj.get("total_return_pct") or 0.0),
+                "annualized_return_pct": float(res_obj.get("annualized_return_pct") or 0.0),
+                "max_drawdown_pct": float(res_obj.get("max_drawdown_pct") or 0.0),
+                "sharpe_ratio": float(res_obj.get("sharpe_ratio") or 0.0),
+                "composite_score": _dca_comp_score(res_obj),
+                "total_dca_buys": int(ds.get("total_dca_buys") or 0),
+                "partial_tp_count": int(ds.get("partial_tp_count") or 0),
+            }
+
+        can_verify = bool(target_type and ((target_type == "SINGLE" and symbol) or (target_type == "POOL" and pool_type)))
+        if can_verify:
+            bt_sym = symbol if target_type == "SINGLE" else None
+            bt_pool = pool_type if target_type == "POOL" else None
+
+            def _run_one(p_dict: Dict[str, Any]) -> Dict[str, Any]:
+                return BacktestEngine.run_backtest(
+                    strategy_id=target_sid,
+                    symbol=bt_sym,
+                    pool_type=bt_pool,
+                    days=test_days,
+                    start_date=start_date,
+                    end_date=end_date,
+                    initial_capital=initial_capital,
+                    slippage_rate=slippage_rate,
+                    commission_rate=commission_rate,
+                    stamp_duty_rate=stamp_duty_rate,
+                    custom_params=p_dict,
+                )
+
+            try:
+                base_res = await asyncio.to_thread(_run_one, base_params)
+                if base_res.get("status") == "success":
+                    base_score = _dca_comp_score(base_res)
+                    base_ret = float(base_res.get("total_return_pct") or 0.0)
+                    base_dd = float(base_res.get("max_drawdown_pct") or 0.0)
+
+                    # Build candidate set: LLM/heuristic proposal + 4 small local grid neighbors
+                    raw_candidates = [
+                        final_params,
+                        _normalize_dca_params(
+                            {
+                                **base_params,
+                                "tp1_pct": round(min(0.28, curr_tp1 + 0.04), 2),
+                                "tp2_pct": round(min(0.48, curr_tp2 + 0.06), 2),
+                            },
+                            target_sid,
+                            base_params,
+                        ),
+                        _normalize_dca_params(
+                            {
+                                **base_params,
+                                "max_entry_pct": min(70.0, curr_max_pct + 10.0),
+                                "base_tranches": max(4, curr_tranches - 2),
+                            },
+                            target_sid,
+                            base_params,
+                        ),
+                        _normalize_dca_params(
+                            {
+                                **base_params,
+                                "max_entry_pct": max(35.0, curr_max_pct - 8.0),
+                                "tail_drawdown_pct": round(max(0.08, curr_tail_dd - 0.02), 2),
+                            },
+                            target_sid,
+                            base_params,
+                        ),
+                        _normalize_dca_params(
+                            {
+                                **base_params,
+                                "dca_interval_days": 5 if curr_interval >= 10 else 10,
+                            },
+                            target_sid,
+                            base_params,
+                        ),
+                    ]
+
+                    def _param_key(p_d: Dict[str, Any]):
+                        return tuple((k, p_d.get(k)) for k in sorted(p_d.keys()))
+
+                    seen_keys = {_param_key(base_params)}
+                    unique_candidates: List[Dict[str, Any]] = []
+                    for c_p in raw_candidates:
+                        k = _param_key(c_p)
+                        if k not in seen_keys:
+                            seen_keys.add(k)
+                            unique_candidates.append(c_p)
+
+                    best_cand_params: Optional[Dict[str, Any]] = None
+                    best_cand_res: Optional[Dict[str, Any]] = None
+                    best_cand_score = base_score
+
+                    for cand_p in unique_candidates:
+                        cand_res = await asyncio.to_thread(_run_one, cand_p)
+                        if cand_res.get("status") != "success":
+                            continue
+                        cand_score = _dca_comp_score(cand_res)
+                        cand_ret = float(cand_res.get("total_return_pct") or 0.0)
+                        cand_dd = float(cand_res.get("max_drawdown_pct") or 0.0)
+                        passes_guardrail = (
+                            cand_score > base_score + 0.1
+                            and (
+                                cand_ret >= base_ret - 0.5
+                                or (cand_ret >= base_ret - 1.5 and (base_dd - cand_dd) >= 3.0)
+                            )
+                        )
+                        if passes_guardrail and cand_score > best_cand_score:
+                            best_cand_score = cand_score
+                            best_cand_params = cand_p
+                            best_cand_res = cand_res
+
+                    if best_cand_params is not None and best_cand_res is not None:
+                        final_params = best_cand_params
+                        after_res = best_cand_res
+                        improved = True
+                        b_ret = float(best_cand_res.get("total_return_pct") or 0.0)
+                        b_dd = float(best_cand_res.get("max_drawdown_pct") or 0.0)
+                        verify_note = (
+                            f"闭环回测实测通过：综合分 {base_score:.2f} → {best_cand_score:.2f}，"
+                            f"累计收益 {base_ret:+.2f}% → {b_ret:+.2f}%，最大回撤 {base_dd:.2f}% → {b_dd:.2f}%。"
+                        )
+                    else:
+                        final_params = base_params
+                        after_res = base_res
+                        improved = False
+                        verify_note = "当前参数已处于较优区间，闭环回测已拦截劣化方案"
+                        result_payload["diagnosis_summary"] = (
+                            f"{verify_note}（基准收益 {base_ret:+.2f}% / 回撤 {base_dd:.2f}% / 综合分 {base_score:.2f}），建议保留当前参数。"
+                        )
+                        result_payload["rationale"] = (
+                            f"经严格闭环回测验证，AI 候选及局部邻域参数均未在保证收益不劣化的前提下超越当前综合分({base_score:.2f})，系统已自动拦截并保留当前最优参数。"
+                        )
+
+                    result_payload["recommended_params"] = final_params
+                    result_payload["verified_metrics"] = {
+                        "before": _extract_verified_snapshot(base_res),
+                        "after": _extract_verified_snapshot(after_res),
+                        "improved": improved,
+                        "note": verify_note,
+                    }
+            except Exception as verify_err:
+                logger.warning(f"Closed-loop DCA verification skipped due to error: {verify_err}")
+
+        if comparison_results or per_strategy_params:
+            rec_by_strat: Dict[str, Dict[str, Any]] = {}
+            for sid in dca_ids:
+                if sid == target_sid:
+                    rec_by_strat[sid] = final_params
+                else:
+                    s_def = {"dca_weekday": -1, **BacktestEngine.PRESET_STRATEGIES[sid]["default_params"]}
+                    s_cur = per_strategy_params.get(sid) if isinstance(per_strategy_params.get(sid), dict) else {}
+                    rec_by_strat[sid] = _normalize_dca_params(s_cur, sid, s_def)
+            result_payload["recommended_params_by_strategy"] = rec_by_strat
+
+        return result_payload
 
 
     @classmethod

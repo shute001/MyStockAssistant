@@ -11,6 +11,7 @@ const AIAnalysisReport = React.lazy(() => import('./components/AIAnalysisReport'
 const TradeReviewTab = React.lazy(() => import('./components/TradeReviewTab').then((module) => ({ default: module.TradeReviewTab })));
 const StockDetailModal = React.lazy(() => import('./components/StockDetailModal').then((module) => ({ default: module.StockDetailModal })));
 const SettingsModal = React.lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
+const EtfDcaPaperModal = React.lazy(() => import('./components/EtfDcaPaperModal').then((module) => ({ default: module.EtfDcaPaperModal })));
 
 const LoadingWorkspace = () => (
   <div className="surface-card flex min-h-[320px] items-center justify-center rounded-2xl text-sm text-slate-400">
@@ -49,6 +50,7 @@ export const App: React.FC = () => {
   const [unreadAlerts, setUnreadAlerts] = useState<AlertNotificationItem[]>([]);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState<boolean>(false);
   const [isAlertCenterOpen, setIsAlertCenterOpen] = useState<boolean>(false);
+  const [isEtfDcaPaperOpen, setIsEtfDcaPaperOpen] = useState<boolean>(false);
 
   const fetchUnreadAlerts = async () => {
     try {
@@ -193,6 +195,7 @@ export const App: React.FC = () => {
         onThemeChange={setTheme}
         unreadAlertCount={unreadAlerts.length}
         onOpenAlerts={() => setIsAlertCenterOpen(true)}
+        onOpenEtfDcaPaper={() => setIsEtfDcaPaperOpen(true)}
       />
 
       {dataError && (
@@ -362,6 +365,15 @@ export const App: React.FC = () => {
           onClose={() => setIsAlertCenterOpen(false)}
           onSelectStock={(symbol) => setSelectedStockSymbol(symbol)}
           onAlertsChanged={fetchUnreadAlerts}
+        />
+      )}
+
+      {/* ETF Long-Term DCA Scanner & Live Paper-Trading Simulator Modal */}
+      {isEtfDcaPaperOpen && (
+        <EtfDcaPaperModal
+          isOpen={isEtfDcaPaperOpen}
+          onClose={() => setIsEtfDcaPaperOpen(false)}
+          onSelectStock={(symbol) => setSelectedStockSymbol(symbol)}
         />
       )}
       </Suspense>

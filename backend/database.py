@@ -498,6 +498,10 @@ class ScreenerRecommendationRecord(Base):
 
     last_evaluated_at = Column(DateTime, nullable=True)
 
+    macro_regime = Column(String(20), default="NEUTRAL")
+
+    is_dca_candidate = Column(Boolean, default=False)
+
     created_at = Column(DateTime, default=bj_now)
 
     updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
@@ -530,11 +534,31 @@ class ScreenerStrategyConfig(Base):
 
     default_take_profit_pct = Column(Float, default=12.0)  # 默认目标止盈位%
 
+    params_json = Column(Text, nullable=True)  # 分账户模式完整运行时参数 JSON
+
+    cooldown_until = Column(DateTime, nullable=True)  # 进化后冷却截止时间
+
     evolution_version = Column(Integer, default=1)  # 进化代数
 
     last_evolution_summary = Column(Text, nullable=True)  # 最后一次进化理由
 
     updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
+class PaperEvolutionAuditLog(Base):
+    """Audit history for per-account tiered parameter evolution proposals, applications, and rollbacks."""
+
+    __tablename__ = "paper_evolution_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_mode = Column(String(30), nullable=False, index=True)  # SHORT_TERM | MID_TERM | LONG_TERM | ETF_DCA
+    version = Column(Integer, default=1)
+    status = Column(String(20), default="PROPOSED", index=True)    # PROPOSED | APPLIED | ROLLED_BACK | REJECTED
+    before_params_json = Column(Text, nullable=True)
+    after_params_json = Column(Text, nullable=True)
+    metrics_json = Column(Text, nullable=True)
+    summary = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=bj_now, index=True)
 
 
 
@@ -613,6 +637,158 @@ class EconomicCalendarEvent(Base):
     impact_note = Column(String(255), nullable=True)
     source = Column(String(50), default="财联社日历")
     updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
+class BacktestRunRecord(Base):
+    """Persisted backtest snapshots for side-by-side comparison and iterative AI parameter tuning."""
+
+    __tablename__ = "backtest_run_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    strategy_id = Column(String(60), nullable=False, index=True)
+    strategy_name = Column(String(120), nullable=False)
+    is_dca = Column(Boolean, default=False)
+    target_type = Column(String(20), default="POOL")
+    symbol = Column(String(20), nullable=True)
+    pool_type = Column(String(40), nullable=True)
+    target_desc = Column(String(120), nullable=True)
+    test_days = Column(Integer, default=500)
+    start_date = Column(String(20), nullable=True)
+    end_date = Column(String(20), nullable=True)
+    initial_capital = Column(Float, default=100000.0)
+    params_json = Column(Text, nullable=True)
+    total_return_pct = Column(Float, default=0.0)
+    annualized_return_pct = Column(Float, default=0.0)
+    benchmark_return_pct = Column(Float, default=0.0)
+    alpha_pct = Column(Float, default=0.0)
+    max_drawdown_pct = Column(Float, default=0.0)
+    sharpe_ratio = Column(Float, default=0.0)
+    win_rate = Column(Float, default=0.0)
+    profit_loss_ratio = Column(Float, default=0.0)
+    total_trades = Column(Integer, default=0)
+    total_dca_buys = Column(Integer, default=0)
+    partial_tp_count = Column(Integer, default=0)
+    note = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=bj_now, index=True)
+
+
+class EtfDcaPaperPlan(Base):
+    """Live Paper-Trading ETF DCA Plan (tracks simulated pyramid buys & 3-stage partial take-profits)."""
+
+    __tablename__ = "etf_dca_paper_plans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    symbol = Column(String(20), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    strategy_id = Column(String(60), default="ETF_WEEKLY_INFLECTION_DCA")
+    total_budget = Column(Float, default=30000.0)       # 计划总预算 (元)
+    base_tranches = Column(Integer, default=20)         # 计划基础份数 (2~200份)
+    per_installment_amount = Column(Float, nullable=True)  # 每次基础定投金额 (元, 为空时按总预算÷份数均分)
+    dca_interval_days = Column(Integer, default=10)     # 定投间隔交易日 (5=每周, 10=双周, 20=每月)
+    dca_weekday = Column(Integer, default=-1)           # -1=不限, 0~4=周一~周五
+    max_entry_pct = Column(Float, default=55.0)         # 最高允许定投的历史3年百分位
+    tp1_pct = Column(Float, default=0.18)               # 一档分批止盈 (卖30%)
+    tp2_pct = Column(Float, default=0.32)               # 二档分批止盈 (再卖50%余仓)
+    tail_drawdown_pct = Column(Float, default=0.12)     # 尾仓回撤止盈阈值
+    status = Column(String(20), default="ACTIVE", index=True)  # ACTIVE | PAUSED | COMPLETED
+    tp_stage = Column(Integer, default=0)               # 0=定投吸筹, 1=已一档止盈, 2=已二档止盈, 3=已清仓结案
+    current_shares = Column(Integer, default=0)
+    avg_cost = Column(Float, default=0.0)
+    cost_basis = Column(Float, default=0.0)             # 当前剩余持仓总成本
+    total_invested = Column(Float, default=0.0)         # 历史累计投入总金额
+    realized_pnl = Column(Float, default=0.0)           # 累计已落袋净盈亏
+    total_fees = Column(Float, default=0.0)
+    peak_price = Column(Float, default=0.0)
+    tranches_bought = Column(Integer, default=0)
+    last_buy_date = Column(String(20), nullable=True)   # YYYY-MM-DD
+    last_evaluated_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=bj_now, index=True)
+
+
+class EtfDcaPaperLog(Base):
+    """Chronological simulated buy/sell execution log for an ETF DCA Paper Plan."""
+
+    __tablename__ = "etf_dca_paper_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    plan_id = Column(Integer, ForeignKey("etf_dca_paper_plans.id"), nullable=False, index=True)
+    symbol = Column(String(20), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    action = Column(String(10), nullable=False)         # BUY | SELL
+    trade_date = Column(String(20), nullable=False)
+    price = Column(Float, nullable=False)
+    shares = Column(Integer, nullable=False)
+    amount = Column(Float, nullable=False)
+    fee = Column(Float, default=0.0)
+    tranche_no = Column(Integer, default=1)
+    avg_cost_after = Column(Float, default=0.0)
+    hist_pct = Column(Float, nullable=True)
+    multiplier = Column(Float, default=1.0)
+    return_pct = Column(Float, nullable=True)
+    net_profit = Column(Float, nullable=True)
+    reason = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=bj_now)
+
+
+class StockPaperPosition(Base):
+    """Multi-Sleeve Virtual Equity Book: Stock Paper-Trading Position (SHORT_TERM / MID_TERM / LONG_TERM)."""
+
+    __tablename__ = "stock_paper_positions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_mode = Column(String(30), default="MID_TERM", index=True)  # SHORT_TERM | MID_TERM | LONG_TERM
+    symbol = Column(String(20), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    strategy_id = Column(String(60), default="MULTI_TF_TREND_PULLBACK", index=True)
+    tier_code = Column(String(30), default="MID_TERM")
+    macro_regime = Column(String(20), default="NEUTRAL", index=True)
+    entry_date = Column(String(20), nullable=False, index=True)      # YYYY-MM-DD
+    entry_price = Column(Float, nullable=False)
+    shares = Column(Integer, nullable=False)
+    cost_basis = Column(Float, nullable=False)                       # 含佣金与滑点总成本
+    stop_loss_price = Column(Float, nullable=True)
+    target_price = Column(Float, nullable=True)
+    trailing_high = Column(Float, default=0.0)
+    trailing_trigger_pct = Column(Float, nullable=True)
+    trailing_drawdown_pct = Column(Float, nullable=True)
+    exit_ma_period = Column(Integer, default=20)
+    max_holding_bars = Column(Integer, default=45)
+    bars_held = Column(Integer, default=0)
+    status = Column(String(20), default="OPEN", index=True)          # OPEN | CLOSED
+    exit_date = Column(String(20), nullable=True)
+    exit_price = Column(Float, nullable=True)
+    exit_reason = Column(String(300), nullable=True)
+    realized_pnl = Column(Float, default=0.0)
+    return_pct = Column(Float, default=0.0)
+    mfe_pct = Column(Float, default=0.0)                             # Max Favorable Excursion %
+    mae_pct = Column(Float, default=0.0)                             # Max Adverse Excursion %
+    sl_swept = Column(Boolean, nullable=True)                        # Whether price rebounded > entry within 10 bars after SL
+    created_at = Column(DateTime, default=bj_now, index=True)
+    updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
+class StockPaperTradeLog(Base):
+    """Chronological simulated BUY/SELL trade log for Multi-Sleeve Equity Paper Books."""
+
+    __tablename__ = "stock_paper_trade_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    position_id = Column(Integer, ForeignKey("stock_paper_positions.id"), nullable=False, index=True)
+    account_mode = Column(String(30), default="MID_TERM", index=True)
+    symbol = Column(String(20), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    action = Column(String(10), nullable=False)                      # BUY | SELL
+    trade_date = Column(String(20), nullable=False)
+    price = Column(Float, nullable=False)
+    shares = Column(Integer, nullable=False)
+    amount = Column(Float, nullable=False)
+    fee = Column(Float, default=0.0)
+    strategy_id = Column(String(60), nullable=True)
+    macro_regime = Column(String(20), default="NEUTRAL")
+    return_pct = Column(Float, nullable=True)
+    net_profit = Column(Float, nullable=True)
+    reason = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=bj_now, index=True)
 
 
 def init_db():
@@ -712,19 +888,68 @@ def init_db():
 
         pass
 
+    # screener_recommendations & Option C Multi-Sleeve 4-Account schema migrations
+    _screener_rec_migrations = [
+        "ALTER TABLE screener_recommendations ADD COLUMN macro_regime VARCHAR(20) DEFAULT 'NEUTRAL';",
+        "ALTER TABLE screener_recommendations ADD COLUMN is_dca_candidate BOOLEAN DEFAULT 0;",
+        "ALTER TABLE etf_dca_paper_plans ADD COLUMN per_installment_amount REAL;",
+        "ALTER TABLE screener_strategy_configs ADD COLUMN params_json TEXT;",
+        "ALTER TABLE screener_strategy_configs ADD COLUMN cooldown_until DATETIME;",
+        "ALTER TABLE stock_paper_positions ADD COLUMN account_mode VARCHAR(30) DEFAULT 'MID_TERM';",
+        "ALTER TABLE stock_paper_positions ADD COLUMN trailing_trigger_pct REAL;",
+        "ALTER TABLE stock_paper_positions ADD COLUMN trailing_drawdown_pct REAL;",
+        "ALTER TABLE stock_paper_trade_logs ADD COLUMN account_mode VARCHAR(30) DEFAULT 'MID_TERM';",
+    ]
+    for _sql in _screener_rec_migrations:
+        try:
+            with engine.connect() as conn:
+                conn.execute(text(_sql))
+                conn.commit()
+        except Exception:
+            pass
+
+    # One-time backfill for legacy stock_paper_positions / stock_paper_trade_logs missing account_mode
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("""
+                UPDATE stock_paper_positions
+                SET account_mode = CASE
+                    WHEN UPPER(COALESCE(tier_code, '')) = 'SHORT_TERM' THEN 'SHORT_TERM'
+                    WHEN UPPER(COALESCE(tier_code, '')) IN ('LONG_TERM', 'LONG_TERM_ETF') THEN 'LONG_TERM'
+                    ELSE 'MID_TERM'
+                END
+                WHERE account_mode IS NULL OR TRIM(account_mode) = '';
+            """))
+            conn.execute(text("""
+                UPDATE stock_paper_trade_logs
+                SET account_mode = COALESCE(
+                    (SELECT p.account_mode FROM stock_paper_positions p WHERE p.id = stock_paper_trade_logs.position_id),
+                    'MID_TERM'
+                )
+                WHERE account_mode IS NULL OR TRIM(account_mode) = '';
+            """))
+            conn.commit()
+    except Exception:
+        pass
+
 
 
     # Screener strategy config & dynamic weights initialization
 
     try:
 
+        import json
         from sqlalchemy.orm import Session
 
         db = SessionLocal()
 
         try:
 
-            if db.query(ScreenerStrategyConfig).count() == 0:
+            existing_keys = {
+                r[0] for r in db.query(ScreenerStrategyConfig.config_key).all()
+            }
+
+            if "CURRENT_FUNNEL_CONFIG" not in existing_keys:
 
                 default_cfg = ScreenerStrategyConfig(
 
@@ -754,7 +979,145 @@ def init_db():
 
                 db.add(default_cfg)
 
-                db.commit()
+            mode_seed_configs = [
+                {
+                    "config_key": "ACCOUNT_SHORT",
+                    "min_amount_wan": 3000.0,
+                    "min_etf_amount_wan": 1000.0,
+                    "short_momentum_low": 2.0,
+                    "short_momentum_high": 6.5,
+                    "require_weekly_ma20": False,
+                    "default_stop_loss_pct": -4.5,
+                    "default_take_profit_pct": 10.0,
+                    "last_evolution_summary": "⚡ 短线账本初始参数基准 (MA10 · SL≤5.5% · 10日时间止损)",
+                    "params": {
+                        "initial_capital": 100000.0,
+                        "max_positions": 3,
+                        "exit_ma_period": 10,
+                        "ma_break_tol": 0.992,
+                        "max_holding_bars": 10,
+                        "default_stop_loss_pct": -4.5,
+                        "hard_sl_cap": 0.055,
+                        "default_take_profit_pct": 10.0,
+                        "trailing_trigger_pct": 0.07,
+                        "trailing_drawdown_pct": 0.04,
+                        "risk_per_trade_pct": 0.010,
+                        "max_single_pos_pct": 0.35,
+                        "macro_caps": {"RISK_OFF": 20.0, "NEUTRAL": 60.0, "RISK_ON": 85.0},
+                        "auto_pause_in_risk_off": True,
+                        "min_amount_wan": 3000.0,
+                        "short_momentum_low": 2.0,
+                        "short_momentum_high": 6.5,
+                        "require_weekly_ma20": False,
+                    },
+                },
+                {
+                    "config_key": "ACCOUNT_MID",
+                    "min_amount_wan": 2000.0,
+                    "min_etf_amount_wan": 1000.0,
+                    "short_momentum_low": 1.5,
+                    "short_momentum_high": 6.0,
+                    "require_weekly_ma20": True,
+                    "default_stop_loss_pct": -6.0,
+                    "default_take_profit_pct": 18.0,
+                    "last_evolution_summary": "📈 中线账本初始参数基准 (MA20 · SL≤7.5% · 45日波段)",
+                    "params": {
+                        "initial_capital": 200000.0,
+                        "max_positions": 4,
+                        "exit_ma_period": 20,
+                        "ma_break_tol": 0.992,
+                        "max_holding_bars": 45,
+                        "default_stop_loss_pct": -6.0,
+                        "hard_sl_cap": 0.075,
+                        "default_take_profit_pct": 18.0,
+                        "trailing_trigger_pct": 0.12,
+                        "trailing_drawdown_pct": 0.06,
+                        "risk_per_trade_pct": 0.012,
+                        "max_single_pos_pct": 0.30,
+                        "macro_caps": {"RISK_OFF": 30.0, "NEUTRAL": 70.0, "RISK_ON": 85.0},
+                        "auto_pause_in_risk_off": False,
+                        "min_amount_wan": 2000.0,
+                        "short_momentum_low": 1.5,
+                        "short_momentum_high": 6.0,
+                        "require_weekly_ma20": True,
+                    },
+                },
+                {
+                    "config_key": "ACCOUNT_LONG",
+                    "min_amount_wan": 1500.0,
+                    "min_etf_amount_wan": 1000.0,
+                    "short_momentum_low": -3.0,
+                    "short_momentum_high": 5.0,
+                    "require_weekly_ma20": False,
+                    "default_stop_loss_pct": -12.0,
+                    "default_take_profit_pct": 35.0,
+                    "last_evolution_summary": "🏛️ 长线账本初始参数基准 (MA60 · 宽止损12% · 250日复检)",
+                    "params": {
+                        "initial_capital": 200000.0,
+                        "max_positions": 5,
+                        "exit_ma_period": 60,
+                        "ma_break_tol": 0.970,
+                        "max_holding_bars": 250,
+                        "default_stop_loss_pct": -12.0,
+                        "hard_sl_cap": 0.12,
+                        "default_take_profit_pct": 35.0,
+                        "trailing_trigger_pct": 0.25,
+                        "trailing_drawdown_pct": 0.10,
+                        "risk_per_trade_pct": 0.015,
+                        "max_single_pos_pct": 0.25,
+                        "macro_caps": {"RISK_OFF": 80.0, "NEUTRAL": 75.0, "RISK_ON": 60.0},
+                        "auto_pause_in_risk_off": False,
+                        "min_amount_wan": 1500.0,
+                        "short_momentum_low": -3.0,
+                        "short_momentum_high": 5.0,
+                        "require_weekly_ma20": False,
+                    },
+                },
+                {
+                    "config_key": "ACCOUNT_DCA",
+                    "min_amount_wan": 1000.0,
+                    "min_etf_amount_wan": 1000.0,
+                    "short_momentum_low": -10.0,
+                    "short_momentum_high": 10.0,
+                    "require_weekly_ma20": False,
+                    "default_stop_loss_pct": None,
+                    "default_take_profit_pct": 18.0,
+                    "last_evolution_summary": "🛡️ 定投账本初始参数基准 (永久零止损 · 金字塔加码 · 三档分批止盈)",
+                    "params": {
+                        "initial_capital": 120000.0,
+                        "max_positions": 4,
+                        "hard_stop_loss_pct": None,
+                        "max_entry_pct": 55.0,
+                        "tp1_pct": 0.18,
+                        "tp2_pct": 0.32,
+                        "tail_drawdown_pct": 0.12,
+                        "dca_interval_days": 10,
+                        "min_etf_amount_wan": 1000.0,
+                        "require_weekly_ma20": False,
+                    },
+                },
+            ]
+
+            for seed in mode_seed_configs:
+                if seed["config_key"] not in existing_keys:
+                    db.add(
+                        ScreenerStrategyConfig(
+                            config_key=seed["config_key"],
+                            min_amount_wan=seed["min_amount_wan"],
+                            min_etf_amount_wan=seed["min_etf_amount_wan"],
+                            short_momentum_low=seed["short_momentum_low"],
+                            short_momentum_high=seed["short_momentum_high"],
+                            require_weekly_ma20=seed["require_weekly_ma20"],
+                            default_stop_loss_pct=seed["default_stop_loss_pct"],
+                            default_take_profit_pct=seed["default_take_profit_pct"],
+                            params_json=json.dumps(seed["params"], ensure_ascii=False),
+                            evolution_version=1,
+                            last_evolution_summary=seed["last_evolution_summary"],
+                            updated_at=bj_now(),
+                        )
+                    )
+
+            db.commit()
 
 
 
