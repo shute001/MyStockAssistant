@@ -791,6 +791,52 @@ class StockPaperTradeLog(Base):
     created_at = Column(DateTime, default=bj_now, index=True)
 
 
+class HistoricalCycleCase(Base):
+    """Curated & auto-archived A-share historical bull/bear inflection cases (SH_MAIN / CHINEXT / STAR50)."""
+
+    __tablename__ = "historical_cycle_cases"
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_key = Column(String(100), unique=True, index=True, nullable=False)
+    board = Column(String(20), index=True, nullable=False)           # SH_MAIN | CHINEXT | STAR50
+    index_symbol = Column(String(20), nullable=False)                # sh000001 | sz399006 | sh000688
+    cycle_group = Column(String(120), default="")
+    inflection_type = Column(String(40), index=True, nullable=False) # POLICY_BOTTOM | MARKET_BOTTOM | BULL_LAUNCH | MID_CORRECTION | COOLING_SIGNAL | BULL_TOP | BEAR_CAPITULATION
+    node_date = Column(String(20), index=True, nullable=False)       # YYYY-MM-DD
+    window_start = Column(String(20), nullable=True)
+    window_end = Column(String(20), nullable=True)
+    point_level = Column(Float, nullable=True)
+    point_confidence = Column(String(20), default="EXACT")           # EXACT | APPROX
+    title = Column(String(200), nullable=False)
+    policy_grade = Column(String(10), default="B")                   # S | A | B
+    policy_direction = Column(String(20), default="NEUTRAL")         # EASING | TIGHTENING | NEUTRAL
+    payload_json = Column(Text, nullable=True)                       # Full serialized case dict
+    is_builtin = Column(Boolean, default=True)
+    is_auto_archived = Column(Boolean, default=False)
+    verified_status = Column(String(20), default="UNVERIFIED")       # UNVERIFIED | VERIFIED | MISMATCH | NO_DATA
+    verified_point = Column(Float, nullable=True)
+    verified_note = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=bj_now, index=True)
+    updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
+class PolicyReactionRecord(Base):
+    """Post-policy market reaction tracker (T+1 / T+5 / T+20 across SH_MAIN / CHINEXT / STAR50)."""
+
+    __tablename__ = "policy_reaction_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    policy_event_id = Column(Integer, nullable=True, index=True)     # MacroPolicyEvent.id
+    title = Column(String(300), nullable=False)
+    published_date = Column(String(20), nullable=False, index=True)  # YYYY-MM-DD
+    policy_grade = Column(String(10), default="B")                   # S | A | B
+    policy_direction = Column(String(20), default="NEUTRAL")         # EASING | TIGHTENING | NEUTRAL
+    board_reactions_json = Column(Text, nullable=True)               # {board: {t1_pct, t5_pct, t20_pct, volume_ratio}}
+    reaction_label = Column(String(80), default="待观察")
+    created_at = Column(DateTime, default=bj_now, index=True)
+    updated_at = Column(DateTime, default=bj_now, onupdate=bj_now)
+
+
 def init_db():
 
     Base.metadata.create_all(bind=engine)

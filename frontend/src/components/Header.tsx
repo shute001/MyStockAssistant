@@ -15,6 +15,7 @@ interface HeaderProps {
   unreadAlertCount?: number;
   onOpenAlerts?: () => void;
   onOpenEtfDcaPaper?: () => void;
+  onOpenCycleAtlas?: () => void;
 }
 
 const THEME_OPTIONS: ThemeOption[] = [
@@ -88,7 +89,8 @@ export const Header: React.FC<HeaderProps> = ({
   onThemeChange,
   unreadAlertCount = 0,
   onOpenAlerts,
-  onOpenEtfDcaPaper
+  onOpenEtfDcaPaper,
+  onOpenCycleAtlas
 }) => {
   const [isThemeOpen, setIsThemeOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
@@ -186,6 +188,18 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Shield className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">四账模拟盘</span>
+            </button>
+          )}
+
+          {/* A-Share Cycle Atlas & Policy Inflection Library Button */}
+          {onOpenCycleAtlas && (
+            <button
+              onClick={onOpenCycleAtlas}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 hover:text-cyan-100 text-xs font-bold transition-all shadow-sm cursor-pointer"
+              title="A股三大板指牛熊周期定位 & 历史政策拐点经验库"
+            >
+              <span>🌀</span>
+              <span className="hidden lg:inline">周期图谱</span>
             </button>
           )}
 

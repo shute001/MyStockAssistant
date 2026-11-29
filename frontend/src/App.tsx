@@ -12,6 +12,7 @@ const TradeReviewTab = React.lazy(() => import('./components/TradeReviewTab').th
 const StockDetailModal = React.lazy(() => import('./components/StockDetailModal').then((module) => ({ default: module.StockDetailModal })));
 const SettingsModal = React.lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const EtfDcaPaperModal = React.lazy(() => import('./components/EtfDcaPaperModal').then((module) => ({ default: module.EtfDcaPaperModal })));
+const CycleAtlasModal = React.lazy(() => import('./components/CycleAtlasModal').then((module) => ({ default: module.CycleAtlasModal })));
 
 const LoadingWorkspace = () => (
   <div className="surface-card flex min-h-[320px] items-center justify-center rounded-2xl text-sm text-slate-400">
@@ -51,6 +52,7 @@ export const App: React.FC = () => {
   const [isAlertModalOpen, setIsAlertModalOpen] = useState<boolean>(false);
   const [isAlertCenterOpen, setIsAlertCenterOpen] = useState<boolean>(false);
   const [isEtfDcaPaperOpen, setIsEtfDcaPaperOpen] = useState<boolean>(false);
+  const [isCycleAtlasOpen, setIsCycleAtlasOpen] = useState<boolean>(false);
 
   const fetchUnreadAlerts = async () => {
     try {
@@ -196,6 +198,7 @@ export const App: React.FC = () => {
         unreadAlertCount={unreadAlerts.length}
         onOpenAlerts={() => setIsAlertCenterOpen(true)}
         onOpenEtfDcaPaper={() => setIsEtfDcaPaperOpen(true)}
+        onOpenCycleAtlas={() => setIsCycleAtlasOpen(true)}
       />
 
       {dataError && (
@@ -374,6 +377,14 @@ export const App: React.FC = () => {
           isOpen={isEtfDcaPaperOpen}
           onClose={() => setIsEtfDcaPaperOpen(false)}
           onSelectStock={(symbol) => setSelectedStockSymbol(symbol)}
+        />
+      )}
+
+      {/* A-Share Cycle Atlas & Policy Inflection Library Modal */}
+      {isCycleAtlasOpen && (
+        <CycleAtlasModal
+          isOpen={isCycleAtlasOpen}
+          onClose={() => setIsCycleAtlasOpen(false)}
         />
       )}
       </Suspense>

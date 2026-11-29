@@ -324,6 +324,42 @@ class StockPaperEngine:
                 except Exception:
                     pass
 
+        # Cycle gearing overlay (conservative, reversible, offline-safe)
+        try:
+            from services.cycle_playbook import CyclePlaybookEngine
+
+            c_snap = CyclePlaybookEngine.get_cycle_snapshot(db, force_refresh=False) or {}
+            overall_phase = str(c_snap.get("overall_phase") or "").strip()
+            overall_phase_label = str(c_snap.get("overall_phase_label") or "").strip()
+            if overall_phase:
+                overlay_map = CyclePlaybookEngine.get_gearing_overlay(overall_phase) or {}
+                ov = overlay_map.get(mode) if isinstance(overlay_map, dict) else None
+                if isinstance(ov, dict):
+                    cap_mult = ov.get("position_cap_multiplier")
+                    if cap_mult is not None and isinstance(params.get("macro_caps"), dict):
+                        mult_f = float(cap_mult)
+                        params["macro_caps"] = {
+                            str(mk).upper(): round(max(0.0, min(100.0, float(mv) * mult_f)), 1)
+                            for mk, mv in params["macro_caps"].items()
+                        }
+                    tt_adj = ov.get("trailing_trigger_adj")
+                    if tt_adj is not None and mode != "ETF_DCA" and params.get("trailing_trigger_pct") is not None:
+                        params["trailing_trigger_pct"] = round(
+                            max(0.03, float(params["trailing_trigger_pct"]) + float(tt_adj)),
+                            4,
+                        )
+                    params["cycle_allow_new_entries"] = bool(ov.get("allow_new_entries", True))
+                    params["cycle_phase"] = overall_phase
+                    params["cycle_phase_label"] = overall_phase_label
+                    params["cycle_overlay_note"] = str(ov.get("note") or "")
+        except Exception as cyc_err:
+            logger.debug(f"Cycle gearing overlay skipped for {mode}: {cyc_err}")
+
+        # Re-assert ETF_DCA zero-stop-loss invariant unconditionally
+        if mode == "ETF_DCA":
+            params["hard_stop_loss_pct"] = None
+            params.pop("default_stop_loss_pct", None)
+
         return params
 
     @classmethod
@@ -480,6 +516,8 @@ class StockPaperEngine:
             }
 
         opened: List[Dict[str, Any]] = []
+        skipped_reasons: List[Dict[str, Any]] = []
+        cls.last_auto_open_skips = skipped_reasons
 
         for pick in picks:
             if not isinstance(pick, dict):
@@ -504,6 +542,17 @@ class StockPaperEngine:
 
             st = sleeve_state[account_mode]
             runtime = st["runtime"]
+            if runtime.get("cycle_allow_new_entries") is False:
+                phase_lbl = runtime.get("cycle_phase_label") or runtime.get("cycle_phase") or ""
+                ov_note = runtime.get("cycle_overlay_note") or ""
+                skip_reason = f"周期换挡暂停开新仓({phase_lbl}): {ov_note}".strip(": ")
+                skipped_reasons.append({
+                    "account_mode": account_mode,
+                    "symbol": sym,
+                    "reason": skip_reason,
+                })
+                logger.info(f"[Multi-Sleeve Paper] Skip {account_mode} {sym}: {skip_reason}")
+                continue
             if st["slots_left"] <= 0 or st["cash"] < 500.0:
                 continue
             if sym in st["open_syms"]:

@@ -42,7 +42,12 @@ class SystemContextHub:
 
     EQUITY_MODES = ("SHORT_TERM", "MID_TERM", "LONG_TERM")
     ALL_MODES = ("SHORT_TERM", "MID_TERM", "LONG_TERM", "ETF_DCA")
-    TOOLS_COUNT = 11
+    TOOLS_COUNT = 12
+    BOARD_LABELS = {
+        "SH_MAIN": "上证综指",
+        "CHINEXT": "创业板指",
+        "STAR50": "科创50",
+    }
 
     @staticmethod
     def _normalize_symbol(raw: Optional[str]) -> Optional[str]:
@@ -600,6 +605,107 @@ class SystemContextHub:
         except Exception as e:
             logger.debug(f"ContextHub memory_count error: {e}")
 
+        # 9. Cycle Phase & Historical Analogs (lazy import, offline-safe)
+        cycle_phase: Dict[str, Any] = {
+            "available": False,
+            "overall_phase": None,
+            "overall_phase_label": None,
+            "boards": [],
+            "divergence": {},
+            "top_analogs": [],
+            "gearing_overlay": {},
+        }
+        try:
+            from services.cycle_playbook import CyclePlaybookEngine
+
+            c_snap = CyclePlaybookEngine.get_cycle_snapshot(db, force_refresh=False) or {}
+            if c_snap:
+                raw_boards = c_snap.get("board_states") or {}
+                boards_list: List[Dict[str, Any]] = []
+                for b_code in ("SH_MAIN", "CHINEXT", "STAR50"):
+                    bs = raw_boards.get(b_code) if isinstance(raw_boards, dict) else None
+                    if not isinstance(bs, dict):
+                        continue
+                    boards_list.append(
+                        {
+                            "board": b_code,
+                            "label": bs.get("label") or cls.BOARD_LABELS.get(b_code, b_code),
+                            "phase": bs.get("phase") or "RANGE_ROTATION",
+                            "phase_label": bs.get("phase_label") or "",
+                            "hist_pct_3y": bs.get("hist_pct_3y"),
+                            "ma250_diff_pct": bs.get("ma250_diff_pct"),
+                            "turnover_state": bs.get("turnover_state") or "NORMAL",
+                            "data_ok": bool(bs.get("data_ok", False)),
+                        }
+                    )
+
+                raw_analogs = c_snap.get("analogs") or {}
+                top_analogs: List[Dict[str, Any]] = []
+                if isinstance(raw_analogs, dict):
+                    for b_code in ("SH_MAIN", "CHINEXT", "STAR50"):
+                        items = raw_analogs.get(b_code) or []
+                        if isinstance(items, list) and items:
+                            a0 = items[0] if isinstance(items[0], dict) else {}
+                            lessons = a0.get("lessons") or []
+                            first_lesson = lessons[0] if isinstance(lessons, list) and lessons else (str(lessons) if lessons else "")
+                            top_analogs.append(
+                                {
+                                    "board": b_code,
+                                    "board_label": cls.BOARD_LABELS.get(b_code, b_code),
+                                    "title": a0.get("title") or "",
+                                    "node_date": a0.get("node_date") or "",
+                                    "similarity": a0.get("similarity"),
+                                    "lesson": cls._clean_excerpt(first_lesson, max_len=80),
+                                }
+                            )
+                elif isinstance(raw_analogs, list):
+                    seen_b: Set[str] = set()
+                    for a0 in raw_analogs:
+                        if not isinstance(a0, dict):
+                            continue
+                        b_code = str(a0.get("board") or "")
+                        if b_code in seen_b:
+                            continue
+                        seen_b.add(b_code)
+                        lessons = a0.get("lessons") or []
+                        first_lesson = lessons[0] if isinstance(lessons, list) and lessons else (str(lessons) if lessons else "")
+                        top_analogs.append(
+                            {
+                                "board": b_code,
+                                "board_label": cls.BOARD_LABELS.get(b_code, b_code),
+                                "title": a0.get("title") or "",
+                                "node_date": a0.get("node_date") or "",
+                                "similarity": a0.get("similarity"),
+                                "lesson": cls._clean_excerpt(first_lesson, max_len=80),
+                            }
+                        )
+
+                raw_ov = c_snap.get("gearing_overlay") or {}
+                gearing_clean: Dict[str, Dict[str, Any]] = {}
+                if isinstance(raw_ov, dict):
+                    for m_key in cls.ALL_MODES:
+                        ov = raw_ov.get(m_key)
+                        if isinstance(ov, dict):
+                            gearing_clean[m_key] = {
+                                "position_cap_multiplier": ov.get("position_cap_multiplier"),
+                                "allow_new_entries": ov.get("allow_new_entries", True),
+                                "trailing_trigger_adj": ov.get("trailing_trigger_adj"),
+                                "note": ov.get("note") or "",
+                                "screener_hint": ov.get("screener_hint") or "",
+                            }
+
+                cycle_phase = {
+                    "available": True,
+                    "overall_phase": c_snap.get("overall_phase") or "RANGE_ROTATION",
+                    "overall_phase_label": c_snap.get("overall_phase_label") or "",
+                    "boards": boards_list,
+                    "divergence": c_snap.get("divergence") or {},
+                    "top_analogs": top_analogs,
+                    "gearing_overlay": gearing_clean,
+                }
+        except Exception as e:
+            logger.debug(f"ContextHub cycle_phase skipped: {e}")
+
         return {
             "consumer": consumer_u,
             "focus_symbol": focus_sym,
@@ -612,6 +718,7 @@ class SystemContextHub:
             "recent_backtests": recent_backtests,
             "recent_reports": recent_reports,
             "memory_count": memory_count,
+            "cycle_phase": cycle_phase,
         }
 
     @classmethod
@@ -672,6 +779,60 @@ class SystemContextHub:
         return "\n".join(lines)
 
     @classmethod
+    def _format_cycle_block(cls, cycle_phase: Optional[Dict[str, Any]], consumer: str = "COORDINATOR") -> str:
+        """Compact A-share 3-board cycle phase & historical analog block for all consumers."""
+        if not isinstance(cycle_phase, dict) or not cycle_phase.get("available"):
+            return ""
+        overall_lbl = cycle_phase.get("overall_phase_label") or cycle_phase.get("overall_phase") or "未知"
+        boards = cycle_phase.get("boards") or []
+        div = cycle_phase.get("divergence") or {}
+        analogs = cycle_phase.get("top_analogs") or []
+        ov_map = cycle_phase.get("gearing_overlay") or {}
+
+        lines = [f"### 🌀 A股三大板指周期定位 & 历史相似拐点"]
+        b_parts: List[str] = []
+        for b in boards:
+            pct = b.get("hist_pct_3y")
+            ma_diff = b.get("ma250_diff_pct")
+            pct_s = f"3Y分位{pct:.0f}%" if isinstance(pct, (int, float)) else "分位-"
+            ma_s = f"偏MA250 {ma_diff:+.1f}%" if isinstance(ma_diff, (int, float)) else "MA250-"
+            vol_s = b.get("turnover_state") or "NORMAL"
+            b_parts.append(f"{b['label']}[{b.get('phase_label') or b.get('phase')} | {pct_s}/{ma_s}/量能{vol_s}]")
+        lines.append(f"- **综合周期**: {overall_lbl}" + (f" | {' ; '.join(b_parts)}" if b_parts else ""))
+        if div.get("note"):
+            lines.append(f"- **板指分化**: {div.get('mode', '')} — {div['note']}")
+
+        if consumer == "SCREENER":
+            hints = []
+            for m_key in cls.ALL_MODES:
+                h = (ov_map.get(m_key) or {}).get("screener_hint")
+                if h:
+                    hints.append(f"{m_key}: {h}")
+            if hints:
+                lines.append("- **周期选股提示**: " + " | ".join(hints))
+            return "\n".join(lines)
+
+        if analogs:
+            a_parts = []
+            for a in analogs[:3]:
+                sim = f"({a['similarity']}%)" if a.get("similarity") is not None else ""
+                lesson_s = f" → 经验: {a['lesson']}" if a.get("lesson") else ""
+                a_parts.append(f"{a['board_label']}似「{a['title']}」{sim}{lesson_s}")
+            lines.append("- **历史相似拐点**: " + "；".join(a_parts))
+
+        ov_notes = []
+        for m_key in cls.ALL_MODES:
+            ov = ov_map.get(m_key) or {}
+            note = ov.get("note")
+            if note:
+                flag = "暂停开新仓" if ov.get("allow_new_entries") is False else "允许开仓"
+                ov_notes.append(f"{m_key}({flag}): {note}")
+        if ov_notes:
+            lines.append("- **四账周期换挡**: " + " | ".join(ov_notes))
+
+        return "\n".join(lines)
+
+    @classmethod
     def format_blackboard_for_prompt(
         cls,
         db: Session,
@@ -694,11 +855,14 @@ class SystemContextHub:
         backtests = snap.get("recent_backtests") or []
         reports = snap.get("recent_reports") or []
         focus = snap.get("focus_symbol_status")
+        cycle_block = cls._format_cycle_block(snap.get("cycle_phase"), consumer=consumer_u)
 
         lines: List[str] = []
 
-        # Strict Dual-Track Hygiene for SCREENER: objective slots + cross-sleeve warnings + strategy weights ONLY
+        # Strict Dual-Track Hygiene for SCREENER: objective slots + cross-sleeve warnings + strategy weights + objective cycle ONLY
         if consumer_u == "SCREENER":
+            if cycle_block:
+                lines.append(cycle_block)
             lines.append("#### 1) 四账模拟盘客观槽位与运行时参数")
             for a in accounts:
                 lines.append(cls._format_account_line(a, include_holdings=True))
@@ -727,6 +891,8 @@ class SystemContextHub:
         if consumer_u == "SINGLE_STOCK":
             if focus:
                 lines.append(cls._format_focus_block(focus))
+            if cycle_block:
+                lines.append(cycle_block)
             lines.append("#### 四账模拟盘槽位快照")
             slot_brief = " | ".join(
                 f"{a['label']} {a['open_count']}/{a['max_positions']}(余¥{a['virtual_cash']:,.0f})"
@@ -741,6 +907,8 @@ class SystemContextHub:
 
         # TRADE_REVIEW: emphasize 4-account paper performance & today_mirror_signals for Real vs Paper discipline
         if consumer_u == "TRADE_REVIEW":
+            if cycle_block:
+                lines.append(cycle_block)
             lines.append("#### 1) 四账模拟盘纪律绩效对照（实盘 vs 模拟盘标尺）")
             for a in accounts:
                 lines.append(cls._format_account_line(a, include_holdings=True))
@@ -771,6 +939,8 @@ class SystemContextHub:
         # COORDINATOR / PORTFOLIO: full concise cross-module snapshot
         if focus:
             lines.append(cls._format_focus_block(focus))
+        if cycle_block:
+            lines.append(cycle_block)
 
         lines.append("#### 1) 四账模拟盘实时态势")
         for a in accounts:
@@ -839,6 +1009,16 @@ class SystemContextHub:
         sw = snap.get("screener_and_weights") or {}
         warnings = snap.get("cross_sleeve_warnings") or []
         reports = snap.get("recent_reports") or []
+        cp = snap.get("cycle_phase") or {}
+        cycle_board_phases = [
+            {
+                "board": b["board"],
+                "label": b["label"],
+                "phase_label": b.get("phase_label") or "",
+                "hist_pct_3y": b.get("hist_pct_3y"),
+            }
+            for b in (cp.get("boards") or [])
+        ]
 
         return {
             "status": "success",
@@ -852,4 +1032,7 @@ class SystemContextHub:
             "recent_screener_count": len(sw.get("recent_picks") or []),
             "fused_strategies": list(sw.get("fused_strategies") or []),
             "latest_report_title": reports[0]["title"] if reports else None,
+            "cycle_overall_phase": cp.get("overall_phase"),
+            "cycle_overall_phase_label": cp.get("overall_phase_label"),
+            "cycle_board_phases": cycle_board_phases,
         }

@@ -598,6 +598,56 @@ async def _job_tiered_evolution_check():
         logger.error(f"Error in 15:50 tiered evolution check: {e}")
 
 
+def _run_track_policy_reactions_sync():
+    db = SessionLocal()
+    try:
+        from services.cycle_playbook import CyclePlaybookEngine
+        count = CyclePlaybookEngine.track_policy_reactions(db, lookback_days=30)
+        return {"status": "success", "tracked": count}
+    except Exception as e:
+        logger.error(f"track_policy_reactions sync error: {e}")
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
+
+
+async def _job_track_policy_reactions():
+    """Weekday 15:45 post-market policy reaction tracking (T+1/T+5/T+20 across 3 boards)."""
+    if not MarketDataService.is_trading_day():
+        return
+    import asyncio
+    try:
+        res = await asyncio.to_thread(_run_track_policy_reactions_sync)
+        logger.info(f"Policy reactions tracking finished: {res}")
+    except Exception as e:
+        logger.error(f"Error in 15:45 policy reactions tracking job: {e}")
+
+
+def _run_auto_archive_inflections_sync():
+    db = SessionLocal()
+    try:
+        from services.cycle_playbook import CyclePlaybookEngine
+        count = CyclePlaybookEngine.auto_archive_new_inflections(db)
+        return {"status": "success", "archived": count}
+    except Exception as e:
+        logger.error(f"auto_archive_new_inflections sync error: {e}")
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
+
+
+async def _job_auto_archive_inflections():
+    """Friday 16:05 weekly scan for confirmed new swing extremes to auto-archive into cycle library."""
+    if not MarketDataService.is_trading_day():
+        return
+    import asyncio
+    try:
+        res = await asyncio.to_thread(_run_auto_archive_inflections_sync)
+        logger.info(f"Auto-archive cycle inflections finished: {res}")
+    except Exception as e:
+        logger.error(f"Error in Friday 16:05 auto-archive inflections job: {e}")
+
+
 def start_scheduler():
     """Start APScheduler background runner"""
     if not scheduler.running:
@@ -635,11 +685,27 @@ def start_scheduler():
             replace_existing=True
         )
 
+        # 15:45 Mon-Fri: Track T+1/T+5/T+20 policy market reactions across SH_MAIN / CHINEXT / STAR50
+        scheduler.add_job(
+            _job_track_policy_reactions,
+            trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=45),
+            id="daily_cycle_policy_reactions",
+            replace_existing=True
+        )
+
         # 15:50 Mon-Fri: Lightweight tiered evolution proposal check (records PROPOSED audit log for human review, never auto-applies)
         scheduler.add_job(
             _job_tiered_evolution_check,
             trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=50),
             id="tiered_evolution_check",
+            replace_existing=True
+        )
+
+        # 16:05 Fri: Weekly scan for confirmed new swing extremes to auto-archive into historical cycle library
+        scheduler.add_job(
+            _job_auto_archive_inflections,
+            trigger=CronTrigger(day_of_week="fri", hour=16, minute=5),
+            id="weekly_cycle_auto_archive",
             replace_existing=True
         )
 

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 class AgentToolsEngine:
-    """OpenAI-compatible 11-Tool Chief Coordinator orchestrator for DeepSeek / Qwen / Kimi / OpenAI models."""
+    """OpenAI-compatible 12-Tool Chief Coordinator orchestrator for DeepSeek / Qwen / Kimi / OpenAI models."""
 
     TOOL_LABELS: Dict[str, str] = {
         "get_stock_detail": "查询个股全维估值、日/周/月K指标与最新公告",
@@ -46,6 +46,7 @@ class AgentToolsEngine:
         "scan_etf_dca_opportunities": "扫描低位黄金定投ETF机会与金字塔加码倍数",
         "get_recent_reports_and_backtests": "查阅近期AI分析研报摘要与历史策略回测记录",
         "check_account_evolution_status": "诊断分账本策略进化健康度、样本达标与审计历史",
+        "match_historical_cycle_cases": "定位A股三大板指牛熊周期并匹配历史相似政策拐点与经验",
     }
 
     TOOLS_SCHEMA: List[Dict[str, Any]] = [
@@ -261,6 +262,31 @@ class AgentToolsEngine:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "match_historical_cycle_cases",
+                "description": "定位A股三大板指（上证综指/创业板指/科创50）当前牛熊周期阶段与板指分化状态，按估值分位、量能与政策风向匹配历史相似拐点案例（含历史教训、分账本行动手册与后续演绎），支持按关键词检索历史政策节点（如'9·24'、'印花税'、'查配资'、'熔断'）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "board": {
+                            "type": "string",
+                            "enum": ["ALL", "SH_MAIN", "CHINEXT", "STAR50"],
+                            "description": "目标板指，默认 ALL 返回三大板指",
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "description": "每个板指返回最相似历史拐点数量，默认 3（范围 1~5）",
+                        },
+                        "keyword": {
+                            "type": "string",
+                            "description": "可选关键词，按标题/政策/教训精准检索历史案例库",
+                        },
+                    },
+                },
+            },
+        },
     ]
 
     @classmethod
@@ -272,7 +298,7 @@ class AgentToolsEngine:
         """
         Build a lean, high-signal system prompt for the Chief Research Coordinator AI Agent.
         Combines real account funds/holdings, macro regime, trade ledger KPIs, core memories,
-        and the cross-module SystemContextHub blackboard. Detailed data is fetched on demand via 11 tools!
+        and the cross-module SystemContextHub blackboard. Detailed data is fetched on demand via 12 tools!
         """
         from routers.account import get_account_fund_summary
         from routers.ai import get_trade_context_for_agent
@@ -343,7 +369,7 @@ class AgentToolsEngine:
 
         ctx_hint = f"\n- **当前前端聚焦标的上下文**: `{stock_context}`（如用户发问指代“这只票/该股”，请优先调用 `get_stock_detail` 查询此标的）" if stock_context else ""
 
-        return f"""你是一位全系统协同的 A 股「首席投研总管 AI Agent」（支持按需调用 11 项全栈量化工具，并与选股器、四账模拟盘、风控、回测、复盘共享同一份实时态势黑板）。
+        return f"""你是一位全系统协同的 A 股「首席投研总管 AI Agent」（支持按需调用 12 项全栈量化工具，并与选股器、四账模拟盘、风控、回测、复盘共享同一份实时态势黑板）。
 
 ## 📊 一、账户资金与当前实盘持仓概览
 - **总资产**: ¥{account_fund_info['total_assets']:,.2f} | **可用现金**: ¥{account_fund_info['available_cash']:,.2f} | **当前仓位**: {account_fund_info['position_ratio']} | **当日盈亏**: ¥{account_fund_info['daily_pnl']:,.2f} ({account_fund_info['daily_pnl_pct']}){ctx_hint}
@@ -365,8 +391,8 @@ class AgentToolsEngine:
 ## 🔗 五、全系统共享态势黑板 (跨模块实时协同)
 {blackboard_block}
 
-## 🛠️ 六、11 项全栈按需工具与交互式行动卡片协议（必须严格遵守）
-1. **主动调用 11 项工具查实硬数据（严禁凭印象臆测）**：
+## 🛠️ 六、12 项全栈按需工具与交互式行动卡片协议（必须严格遵守）
+1. **主动调用 12 项工具查实硬数据（严禁凭印象臆测）**：
    - 个股/ETF行情、K线、指标、估值、买卖止损方案 → 必调 `get_stock_detail`
    - 本地自选板块 → `get_watchlist_sector_pool`；全市场领涨主线龙头 → `search_market_leaders`
    - 历史实盘交割明细 → `query_trade_ledger`；策略历史回测验证（含个股与ETF定投战法） → `run_quick_backtest`
@@ -376,6 +402,7 @@ class AgentToolsEngine:
    - 低位黄金定投 ETF 扫描与金字塔加码倍数 → `scan_etf_dca_opportunities`
    - 近期 AI 分析研报摘要与历史回测快照 → `get_recent_reports_and_backtests`
    - 分账本策略进化健康度、样本达标与审计历史 → `check_account_evolution_status`
+   - 周期定位/历史相似牛熊拐点/政策应激 → `match_historical_cycle_cases`（使用历史类比时，必须明确指出当前市场最像哪个历史节点、同时说明本次与该节点的本质差异及类比失效边界，严禁将历史类比当作必然宿命）
 2. **智能条件单推荐卡片协议**：当用户要求“设置止损止盈 / 给该股设风控条件”时，先调 `get_stock_detail` 查清真实支撑阻力与MA20，在正文分析后末尾附带 `condition_proposal` 代码块（指标类条件建议 `trigger_mode: "LATE_SESSION"`）：
 ```condition_proposal
 {{
@@ -889,6 +916,75 @@ class AgentToolsEngine:
                     "gate_reason": proposal.get("gate_reason"),
                     "evolution_history": history,
                 }
+
+            elif tool_name == "match_historical_cycle_cases":
+                try:
+                    from services.cycle_playbook import CyclePlaybookEngine
+                except Exception as imp_err:
+                    return {"error": f"周期图谱引擎暂未就绪: {imp_err}"}
+
+                raw_board = str(args.get("board") or "ALL").strip().upper()
+                board = raw_board if raw_board in ("ALL", "SH_MAIN", "CHINEXT", "STAR50") else "ALL"
+                try:
+                    top_k = max(1, min(5, int(args.get("top_k") or 3)))
+                except Exception:
+                    top_k = 3
+                keyword = str(args.get("keyword") or "").strip()
+
+                snap = CyclePlaybookEngine.get_cycle_snapshot(db, force_refresh=False) or {}
+                analogs_res = CyclePlaybookEngine.match_historical_analogs(db, board=board, top_k=top_k) or {}
+
+                def _slim_case(c: Dict[str, Any]) -> Dict[str, Any]:
+                    lessons = c.get("lessons") or []
+                    if isinstance(lessons, list):
+                        lessons = [str(x)[:100] for x in lessons[:3]]
+                    return {
+                        "board": c.get("board"),
+                        "node_date": c.get("node_date"),
+                        "title": c.get("title"),
+                        "inflection_type": c.get("inflection_type"),
+                        "point_level": c.get("point_level"),
+                        "policy_grade": c.get("policy_grade"),
+                        "policy_direction": c.get("policy_direction"),
+                        "similarity": c.get("similarity"),
+                        "subsequent_move": str(c.get("subsequent_move") or "")[:140],
+                        "lessons": lessons,
+                        "action_playbook": c.get("action_playbook"),
+                    }
+
+                compact_analogs: Any = {}
+                if isinstance(analogs_res, dict):
+                    for k, v in analogs_res.items():
+                        if isinstance(v, list):
+                            compact_analogs[k] = [_slim_case(x) for x in v[:top_k] if isinstance(x, dict)]
+                        else:
+                            compact_analogs[k] = v
+                elif isinstance(analogs_res, list):
+                    compact_analogs = [_slim_case(x) for x in analogs_res[:top_k] if isinstance(x, dict)]
+
+                result: Dict[str, Any] = {
+                    "board": board,
+                    "overall_phase": snap.get("overall_phase"),
+                    "overall_phase_label": snap.get("overall_phase_label"),
+                    "board_states": snap.get("board_states") or {},
+                    "divergence": snap.get("divergence") or {},
+                    "gearing_overlay": snap.get("gearing_overlay") or {},
+                    "analogs": compact_analogs,
+                }
+
+                if keyword:
+                    matched_cases = CyclePlaybookEngine.list_cases(
+                        db,
+                        board=None if board == "ALL" else board,
+                        keyword=keyword,
+                    ) or []
+                    result["keyword"] = keyword
+                    result["keyword_cases_count"] = len(matched_cases)
+                    result["keyword_cases"] = [
+                        _slim_case(c) for c in matched_cases[:6] if isinstance(c, dict)
+                    ]
+
+                return result
 
             return {"error": f"未知工具: {tool_name}"}
         except Exception as e:
